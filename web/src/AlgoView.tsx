@@ -134,11 +134,18 @@ function Spark({ a, index }: { a: RunAnalysis; index: number }) {
   const line = (vals: number[]) => vals.map((v, i) => `${((i / (n - 1)) * W).toFixed(1)},${(H - (v / top) * (H - 2) - 1).toFixed(1)}`).join(' ');
   const x = (index / (n - 1)) * W;
   return (
-    <svg className="algo-spark" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-label="Comparisons and writes over the run">
-      <polyline points={line(a.comparisons)} className="spark-cmp" />
-      {a.sorting && <polyline points={line(a.writes)} className="spark-wr" />}
-      <line x1={x} x2={x} y1={0} y2={H} className="spark-now" />
-    </svg>
+    <span className="algo-spark-wrap" title="Running totals from the start of the program to the end; the dashed line is the current step">
+      <svg className="algo-spark" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-label="Comparisons and writes over the run">
+        <polyline points={line(a.comparisons)} className="spark-cmp" />
+        {a.sorting && <polyline points={line(a.writes)} className="spark-wr" />}
+        <line x1={x} x2={x} y1={0} y2={H} className="spark-now" />
+      </svg>
+      <span className="spark-legend">
+        <span><i className="cmp" /> comparisons</span>
+        {a.sorting && <span><i className="wr" /> writes</span>}
+        <span><i className="now" /> this step</span>
+      </span>
+    </span>
   );
 }
 
