@@ -133,6 +133,11 @@ export default function App() {
   // The top folded into one slim bar, for small or zoomed-in screens.
   const [compactTop, setCompactTop] = useState(() => load('compactTop', false));
   const [stacked, setStacked] = useState(() => window.matchMedia?.(STACKED_QUERY).matches ?? false);
+  // VS Code: the panel follows the active file, and each file keeps its own step and view tab.
+  const positions = useRef(new Map<string, { step: number; tab: Tab }>());
+  const fileId = useRef<string | null>(null);
+  const pendingStep = useRef<number | null>(null); // where the next run of a newly shown file starts
+  const here = useRef({ step: 0, tab: 'memory' as Tab });
   const mainRef = useRef<HTMLElement>(null);
   const rightRef = useRef<HTMLElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -228,7 +233,10 @@ export default function App() {
         setEnd(data.end);
         setDiagnostics(data.diagnostics);
         // Keep the current position when re-running after an edit, so the view doesn't jump around.
-        setIndexRaw((i) => Math.min(i, Math.max(0, data.steps.length - 1)));
+        // A file just switched to in VS Code starts where it was left instead.
+        const start = pendingStep.current;
+        pendingStep.current = null;
+        setIndexRaw((i) => Math.min(start ?? i, Math.max(0, data.steps.length - 1)));
         setStatus({ kind: 'ok', text: `${data.steps.length} steps · ${data.ms} ms` });
       } else if (data.error === 'compile') {
         // Keep showing the last good trace; just mark the errors in the editor.
@@ -292,8 +300,17 @@ export default function App() {
     if (!IN_VSCODE) return;
     const onMessage = (e: MessageEvent) => {
       if (e.source !== window.parent) return;
-      const msg = e.data as { type?: string; code?: string; theme?: string; mainPath?: string; files?: Project['files'] };
+      const msg = e.data as { type?: string; id?: string; code?: string; theme?: string; mainPath?: string; files?: Project['files'] };
       if (msg.type === 'code' && typeof msg.code === 'string') {
+        if (msg.id && msg.id !== fileId.current) {
+          // Another file: remember where this one was, and go back to where that one was (or its start).
+          if (fileId.current) positions.current.set(fileId.current, { ...here.current });
+          const saved = positions.current.get(msg.id);
+          pendingStep.current = saved?.step ?? 0;
+          if (saved) setTab(saved.tab);
+          setPlaying(false);
+          fileId.current = msg.id;
+        }
         setCode(msg.code);
         setProject(msg.mainPath ? { mainPath: msg.mainPath, files: msg.files ?? [] } : null);
       }
@@ -311,6 +328,10 @@ export default function App() {
     [currentLine, currentKind, currentFile],
   );
   useEffect(() => toHost({ type: 'diagnostics', diagnostics }), [diagnostics]);
+  // Read by the message handler above, which is set up once.
+  useEffect(() => {
+    here.current = { step: index, tab };
+  }, [index, tab]);
 
   const indexNames = useMemo(() => indexVariableNames(code), [code]);
   const gridVars = useMemo(() => gridIndexVars([code, ...(project?.files.map((f) => f.code) ?? [])].join('\n')), [code, project]);

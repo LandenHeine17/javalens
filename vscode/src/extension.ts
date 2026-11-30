@@ -248,7 +248,8 @@ function sendCode() {
     .filter((f) => f !== main)
     .map((f) => ({ path: rel(f), code: readSource(f) }))
     .filter((f): f is { path: string; code: string } => f.code !== null);
-  post({ type: 'code', code: boundDoc.getText(), mainPath: rel(main), files });
+  // id tells the page which file this is, so it can keep each file's own step and view.
+  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath: rel(main), files });
 }
 
 function post(msg: unknown) {

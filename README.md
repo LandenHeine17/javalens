@@ -12,7 +12,7 @@ Download the installer for your computer from the project's **Releases** page. J
 | macOS (Apple Silicon) | `.dmg` | `-macos-portable.zip` |
 | Linux | `.deb` (`.rpm` when built on Fedora) | `-linux-portable.tar.gz` |
 
-**VS Code, VSCodium, Cursor:** search for **JavaLens** in the Extensions view and install it; the editor keeps it up to date. It's on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=JavaLens.javalens) (VS Code) and [Open VSX](https://open-vsx.org/extension/JavaLens/javalens) (VSCodium, Cursor and other VS Code-based editors). You can also download `javalens-x.y.z.vsix` from the Releases page and use *Extensions: Install from VSIX...*, but then it won't update itself. Open a `.java` file and click the eye button in the editor's title bar: the visualizer opens beside your code, highlights the line being run, and re-runs as you type. Multi-file projects with packages work too (for example a class lab with `src/edu/.../Application.java` importing its model classes): the extension sends the whole project, and stepping into another file opens it like a debugger. The extension needs a JDK 25 installed (it looks at the `javalens.javaHome` setting, then `JAVA_HOME`, then the `java` on your PATH).
+**VS Code, VSCodium, Cursor:** search for **JavaLens** in the Extensions view and install it; the editor keeps it up to date. It's on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=JavaLens.javalens) (VS Code) and [Open VSX](https://open-vsx.org/extension/JavaLens/javalens) (VSCodium, Cursor and other VS Code-based editors). You can also download `javalens-x.y.z.vsix` from the Releases page and use *Extensions: Install from VSIX...*, but then it won't update itself. Open a `.java` file and click the eye button in the editor's title bar: the visualizer opens beside your code, highlights the line being run, and re-runs as you type. Multi-file projects with packages work too (for example a class lab with `src/edu/.../Application.java` importing its model classes): the extension sends the whole project, and stepping into another file opens it like a debugger. Switching between programs (say BubbleSort and SelectionSort in two tabs) keeps each one's own step and view. The extension needs a JDK 25 installed (it looks at the `javalens.javaHome` setting, then `JAVA_HOME`, then the `java` on your PATH).
 
 When you launch it, JavaLens opens in your browser and shows a small window with **Open** and **Quit**. Closing that window quits JavaLens. Launching it a second time just reopens the browser.
 
@@ -72,7 +72,7 @@ Release builds check that repo's Releases page and show an **Update available** 
   - `←` / `→` step back or forward one step.
   - `Shift+←` / `Shift+→` step over method calls.
   - `Home` / `End` jump to the first or last step.
-  - `Space` plays or pauses.
+  - `Space` plays or pauses. Play on the last step starts over from the beginning.
 - **The line under the timeline** says in plain words what the last step changed: `sum: 3 → 6`, `a[2] = 5`, `new Node`, `call fib(n=4)`, `fib() returned 3`.
 - **Hover a number variable** in the Memory tab to see a small chart of the values it has held so far in that call (up to the current step).
 - **The blue strip under the slider** charts stack depth over time. Each recursive call is a hill. Click the strip to jump to that point.

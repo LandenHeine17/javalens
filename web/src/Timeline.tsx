@@ -32,6 +32,11 @@ export default function Timeline({ steps, index, setIndex, playing, setPlaying, 
   const last = steps.length - 1;
   const depth = steps[index]?.stack.length ?? 1;
   const go = (i: number) => setIndex(Math.max(0, Math.min(last, i)));
+  // Play on the last step starts over from the beginning.
+  const togglePlay = () => {
+    if (!playing && last > 0 && index >= last) setIndex(0);
+    setPlaying(!playing);
+  };
 
   // Auto-play.
   useEffect(() => {
@@ -54,7 +59,7 @@ export default function Timeline({ steps, index, setIndex, playing, setPlaying, 
       else if (e.key === 'ArrowLeft') go(e.shiftKey ? findBackward(steps, index, depth) : index - 1);
       else if (e.key === 'Home') go(0);
       else if (e.key === 'End') go(last);
-      else if (e.key === ' ') setPlaying(!playing);
+      else if (e.key === ' ') togglePlay();
       else return;
       e.preventDefault();
     };
@@ -79,7 +84,7 @@ export default function Timeline({ steps, index, setIndex, playing, setPlaying, 
             <StepBack size={16} />
           </button>
         </div>
-        <button className="play" onClick={() => setPlaying(!playing)} title="Play / pause (Space)">
+        <button className="play" onClick={togglePlay} title="Play / pause (Space); on the last step, plays from the start">
           {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
         </button>
         <div className="segmented transport">
