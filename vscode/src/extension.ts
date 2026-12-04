@@ -4,8 +4,10 @@
 // JDK 25) and opens a panel beside the editor. The panel shows the JavaLens page in VS Code mode
 // (?host=vscode), inside an iframe. Messages flow:
 //   extension -> page   { type: 'code', code,         the main .java file, on open and on every edit,
-//                         mainPath, files }           plus the rest of its project (every .java file
-//                                                     under the source root), so imports work
+//                         mainPath, files,            plus the rest of its project (every .java file
+//                         classpath, workDir }        under its source roots, e.g. src/ and test/), so
+//                                                     imports work; the project's jars (lib/*.jar) and
+//                                                     its folder, where the program runs to find data files
 //                       { type: 'theme', theme }      'dark' | 'light', following VS Code's theme
 //   page -> extension   { type: 'ready' }             the page is listening
 //                       { type: 'line', line, file }  the step being shown -> highlight that line
@@ -27,7 +29,10 @@ let server: Server | null = null;
 let panel: vscode.WebviewPanel | null = null;
 let boundDoc: vscode.TextDocument | null = null; // the .java file whose main() the panel runs
 let sourceRoot: string | null = null; // the folder its package starts in, e.g. .../src
-let projectFiles: string[] | null = null; // cached list of the other .java files under sourceRoot
+let sourceRoots: string[] = []; // sourceRoot first, then the project's other ones, e.g. .../test
+let projectDir: string | null = null; // the folder the program runs in (holds data/, lib/, .classpath)
+let jars: string[] = []; // the project's library jars
+let projectFiles: string[] | null = null; // cached list of the other .java files under sourceRoots
 let sendTimer: NodeJS.Timeout | undefined;
 let followingStep = false; // we're opening a file to show a step: don't treat it as the user switching files
 const MAX_FILES = 300;
@@ -70,7 +75,7 @@ export function activate(context: vscode.ExtensionContext) {
     (() => {
       const watcher = vscode.workspace.createFileSystemWatcher('**/*.java', false, true, false);
       const changed = (uri: vscode.Uri) => {
-        if (panel && sourceRoot && uri.fsPath.startsWith(sourceRoot + path.sep)) {
+        if (panel && rootOf(uri.fsPath)) {
           projectFiles = null;
           scheduleSend();
         }
@@ -169,6 +174,7 @@ function bind(doc: vscode.TextDocument) {
   }
   boundDoc = doc;
   sourceRoot = findSourceRoot(doc);
+  findProject(doc, sourceRoot);
   projectFiles = null;
   if (panel) panel.title = `JavaLens: ${path.basename(doc.fileName)}`;
   sendCode();
@@ -191,10 +197,94 @@ function findSourceRoot(doc: vscode.TextDocument): string {
   return tail.join('.') === pkg ? path.join(dir, ...parts.map(() => '..')) : dir;
 }
 
-const rel = (file: string) => path.relative(sourceRoot!, file).split(path.sep).join('/');
+const PROJECT_MARKERS = ['.classpath', '.project', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'lib'];
+const OTHER_ROOTS = ['src', 'test', 'tests', 'src/main/java', 'src/test/java'];
+const isDir = (p: string) => {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+const inside = (file: string, dir: string) => file.startsWith(dir + path.sep);
+
+/**
+ * The project around the main file: its folder (found by .classpath, pom.xml, lib/ ... a few levels
+ * up, else the workspace folder), its other source roots (Eclipse's .classpath, or src/ and test/,
+ * src/main/java and src/test/java), and its jars (.classpath's libraries, or lib/**.jar).
+ */
+function findProject(doc: vscode.TextDocument, root: string) {
+  const workspace = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath ?? null;
+  projectDir = null;
+  for (let dir = root, i = 0; i < 5; i++, dir = path.dirname(dir)) {
+    if (PROJECT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
+      projectDir = dir;
+      break;
+    }
+    if (dir === workspace || path.dirname(dir) === dir) break;
+  }
+  projectDir ??= workspace ?? root;
+
+  const entries = readEclipseClasspath(projectDir);
+  const resolve = (p: string) => path.resolve(projectDir!, p);
+  // Without a package, files in other folders can't be part of the program.
+  const hasPackage = /^\s*package\s+[\w.]+\s*;/m.test(doc.getText());
+  const candidates = !hasPackage ? [] : entries ? entries.src.map(resolve) : OTHER_ROOTS.map(resolve);
+  sourceRoots = [root];
+  for (const c of candidates) {
+    if (isDir(c) && !sourceRoots.some((r) => r === c || inside(r, c) || inside(c, r))) sourceRoots.push(c);
+  }
+
+  const isLib = (p: string) => p.endsWith('.jar') && !/-(sources|javadoc)\.jar$/.test(p);
+  if (entries) {
+    jars = entries.lib.map(resolve).filter((p) => isLib(p) && fs.existsSync(p));
+  } else {
+    jars = [];
+    const walk = (dir: string, depth: number) => {
+      let list: fs.Dirent[];
+      try {
+        list = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of list) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory() && depth < 3) walk(full, depth + 1);
+        else if (isLib(e.name) && jars.length < 100) jars.push(full);
+      }
+    };
+    walk(path.join(projectDir, 'lib'), 0);
+  }
+}
+
+/** An Eclipse project's source folders and library jars, from its .classpath file (null if it has none). */
+function readEclipseClasspath(dir: string): { src: string[]; lib: string[] } | null {
+  let xml: string;
+  try {
+    xml = fs.readFileSync(path.join(dir, '.classpath'), 'utf8');
+  } catch {
+    return null;
+  }
+  const out = { src: [] as string[], lib: [] as string[] };
+  for (const tag of xml.match(/<classpathentry\b[^>]*>/g) ?? []) {
+    const kind = /\bkind="([^"]*)"/.exec(tag)?.[1];
+    const p = /\bpath="([^"]*)"/.exec(tag)?.[1];
+    if (p && (kind === 'src' || kind === 'lib')) out[kind].push(p);
+  }
+  return out;
+}
+
+/** The source root a file is under (the longest match), or null. */
+function rootOf(file: string): string | null {
+  let best: string | null = null;
+  for (const r of sourceRoots) if (inside(file, r) && (!best || r.length > best.length)) best = r;
+  return best;
+}
+
+const rel = (file: string) => path.relative(rootOf(file) ?? sourceRoot!, file).split(path.sep).join('/');
 
 function inProject(file: string): boolean {
-  return !!sourceRoot && file.endsWith('.java') && (file === boundDoc?.uri.fsPath || file.startsWith(sourceRoot + path.sep));
+  return !!sourceRoot && file.endsWith('.java') && (file === boundDoc?.uri.fsPath || !!rootOf(file));
 }
 
 /** Every .java file under the source root (skipping build output), cached until files are added or removed. */
@@ -220,7 +310,7 @@ function listProjectFiles(): string[] {
     }
   };
   const recursive = !!boundDoc && /^\s*package\s+[\w.]+\s*;/m.test(boundDoc.getText());
-  if (sourceRoot) walk(sourceRoot);
+  for (const root of sourceRoots) walk(root);
   projectFiles = found;
   return found;
 }
@@ -244,12 +334,14 @@ function scheduleSend() {
 function sendCode() {
   if (!boundDoc || !sourceRoot) return;
   const main = boundDoc.uri.fsPath;
+  const mainPath = rel(main);
+  const seen = new Set([mainPath]); // the same path in src/ and test/: the first root wins
   const files = listProjectFiles()
     .filter((f) => f !== main)
     .map((f) => ({ path: rel(f), code: readSource(f) }))
-    .filter((f): f is { path: string; code: string } => f.code !== null);
+    .filter((f): f is { path: string; code: string } => f.code !== null && !seen.has(f.path) && !!seen.add(f.path));
   // id tells the page which file this is, so it can keep each file's own step and view.
-  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath: rel(main), files });
+  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath, files, classpath: jars, workDir: projectDir });
 }
 
 function post(msg: unknown) {
@@ -270,12 +362,14 @@ interface PageDiagnostic {
   file?: string; // relative to the source root; absent for the main file
 }
 
-/** A path the page sent (relative to the source root), or the main file when absent. */
+/** A path the page sent (relative to a source root), or the main file when absent. */
 function uriFor(file: string | null | undefined): vscode.Uri | null {
   if (!file) return boundDoc?.uri ?? null;
-  if (!sourceRoot) return null;
-  const full = path.resolve(sourceRoot, ...file.split('/'));
-  return full.startsWith(sourceRoot + path.sep) ? vscode.Uri.file(full) : null;
+  for (const root of sourceRoots) {
+    const full = path.resolve(root, ...file.split('/'));
+    if (inside(full, root) && fs.existsSync(full)) return vscode.Uri.file(full);
+  }
+  return null;
 }
 
 function onPageMessage(msg: { type?: string; line?: number | null; file?: string | null; diagnostics?: PageDiagnostic[] }) {

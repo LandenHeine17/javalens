@@ -3,6 +3,7 @@ package javalens;
 import com.sun.jdi.*;
 import com.sun.jdi.connect.Connector;
 import com.sun.jdi.connect.LaunchingConnector;
+import com.sun.jdi.connect.ListeningConnector;
 import com.sun.jdi.event.*;
 import com.sun.jdi.request.*;
 
@@ -92,6 +93,77 @@ public final class Tracer {
         this.countOnly = countOnly;
     }
 
+    /** Starts the program's JVM under the debugger, in the server's own folder. */
+    private VirtualMachine launch() throws Exception {
+        LaunchingConnector conn = Bootstrap.virtualMachineManager().defaultConnector();
+        Map<String, Connector.Argument> args = conn.defaultArguments();
+        args.get("main").setValue(compiled.mainClass());
+        // Quoted: the temp folder can contain spaces (e.g. a Windows user name like "Jo Smith").
+        args.get("options").setValue("-cp \"" + compiled.classpath() + "\" " + JVM_OPTIONS + " " + extraJvmOptions);
+        return conn.launch(args);
+    }
+
+    /**
+     * Starts the program's JVM in the project's folder, so relative paths like "data/games.csv" work.
+     * The launching connector can't choose a folder, so start the JVM ourselves and have its debug
+     * agent connect back to us on a loopback port.
+     */
+    private VirtualMachine launchIn(java.nio.file.Path workDir, Process[] started) throws Exception {
+        ListeningConnector conn = null;
+        for (ListeningConnector c : Bootstrap.virtualMachineManager().listeningConnectors()) {
+            if (c.transport().name().equals("dt_socket")) conn = c;
+        }
+        if (conn == null) throw new IOException("No socket debugger connector");
+        Map<String, Connector.Argument> args = conn.defaultArguments();
+        args.get("port").setValue("0");
+        if (args.containsKey("localAddress")) args.get("localAddress").setValue("127.0.0.1");
+        if (args.containsKey("timeout")) args.get("timeout").setValue("10000");
+        String address = conn.startListening(args);
+        String port = address.substring(address.lastIndexOf(':') + 1);
+        try {
+            String javaExe = java.nio.file.Path.of(System.getProperty("java.home"), "bin",
+                    System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java").toString();
+            List<String> cmd = new ArrayList<>(List.of(javaExe,
+                    "-agentlib:jdwp=transport=dt_socket,suspend=y,address=127.0.0.1:" + port,
+                    "-cp", compiled.classpath()));
+            cmd.addAll(Arrays.asList(JVM_OPTIONS.split(" ")));
+            for (String o : extraJvmOptions.trim().split("\\s+")) if (!o.isEmpty()) cmd.add(o);
+            cmd.add(compiled.mainClass());
+            started[0] = new ProcessBuilder(cmd).directory(workDir.toFile()).start();
+            try {
+                return conn.accept(args);
+            } catch (Exception e) {
+                started[0].destroyForcibly();
+                throw e;
+            }
+        } finally {
+            conn.stopListening(args);
+        }
+    }
+
+    /**
+     * Classes the debugger doesn't step through: the JDK, and the packages of the project's jars
+     * (a library like commons-csv would otherwise cost a debugger round trip per line it runs).
+     */
+    private List<String> excluded() {
+        List<String> out = new ArrayList<>(List.of(EXCLUDED));
+        Set<String> userPackages = new HashSet<>();
+        for (String c : compiled.userClasses()) userPackages.add(c.contains(".") ? c.substring(0, c.lastIndexOf('.')) : "");
+        Set<String> packages = new TreeSet<>();
+        for (java.nio.file.Path jar : compiled.jars()) {
+            try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
+                jf.stream().map(java.util.jar.JarEntry::getName)
+                        .filter(n -> n.endsWith(".class") && n.contains("/") && !n.startsWith("META-INF/"))
+                        .map(n -> n.substring(0, n.lastIndexOf('/')).replace('/', '.'))
+                        .forEach(packages::add);
+            } catch (IOException ignored) { }
+        }
+        for (String pkg : packages) {
+            if (!userPackages.contains(pkg)) out.add(pkg + ".*"); // "pkg.*" also covers its subpackages; that's fine
+        }
+        return out;
+    }
+
     /** Returns the JSON body sent back to the browser. */
     public static String run(Compiler.Result compiled, String stdin) throws Exception {
         return new Tracer(compiled, stdin, false).trace();
@@ -102,16 +174,13 @@ public final class Tracer {
         return new Tracer(compiled, stdin, true).trace();
     }
 
+    private static final String JVM_OPTIONS = "-Xss2m -XX:TieredStopAtLevel=1 -Xshare:auto";
+
     private String trace() throws Exception {
-        LaunchingConnector conn = Bootstrap.virtualMachineManager().defaultConnector();
-        Map<String, Connector.Argument> args = conn.defaultArguments();
-        args.get("main").setValue(compiled.mainClass());
-        // Quoted: the temp folder can contain spaces (e.g. a Windows user name like "Jo Smith").
-        args.get("options").setValue("-cp \"" + compiled.dir() + "\" -Xss2m -XX:TieredStopAtLevel=1 -Xshare:auto "
-                + extraJvmOptions);
-        VirtualMachine vm = conn.launch(args);
+        Process[] started = new Process[1];
+        VirtualMachine vm = compiled.workDir() == null ? launch() : launchIn(compiled.workDir(), started);
         this.vm = vm;
-        Process proc = vm.process();
+        Process proc = vm.process() != null ? vm.process() : started[0];
         LIVE.add(proc);
 
         try (OutputStream in = proc.getOutputStream()) {
@@ -159,15 +228,16 @@ public final class Tracer {
                         erm.deleteEventRequests(erm.breakpointRequests());
                         if (!countOnly) internLiterals(t); // before stepping starts, so no step events come from it
 
+                        List<String> skip = excluded();
                         StepRequest step = erm.createStepRequest(t, StepRequest.STEP_LINE, StepRequest.STEP_INTO);
-                        for (String ex : EXCLUDED) step.addClassExclusionFilter(ex);
+                        for (String ex : skip) step.addClassExclusionFilter(ex);
                         step.enable();
 
                         if (countOnly) { counted++; continue; }
 
                         MethodExitRequest exit = erm.createMethodExitRequest();
                         exit.addThreadFilter(t);
-                        for (String ex : EXCLUDED) exit.addClassExclusionFilter(ex);
+                        for (String ex : skip) exit.addClassExclusionFilter(ex);
                         exit.enable();
 
                         // Caught exceptions too, so a try/catch can be watched; filtered below to the ones

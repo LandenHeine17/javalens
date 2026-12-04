@@ -46,6 +46,8 @@ export function projectFields(project: Project | null): Record<string, string> {
     out[`file.${i}.path`] = f.path;
     out[`file.${i}.code`] = f.code;
   });
+  if (project.classpath?.length) out.classpath = project.classpath.join('\n');
+  if (project.workDir) out.workDir = project.workDir;
   return out;
 }
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
@@ -300,7 +302,7 @@ export default function App() {
     if (!IN_VSCODE) return;
     const onMessage = (e: MessageEvent) => {
       if (e.source !== window.parent) return;
-      const msg = e.data as { type?: string; id?: string; code?: string; theme?: string; mainPath?: string; files?: Project['files'] };
+      const msg = e.data as { type?: string; id?: string; code?: string; theme?: string } & Partial<Project>;
       if (msg.type === 'code' && typeof msg.code === 'string') {
         if (msg.id && msg.id !== fileId.current) {
           // Another file: remember where this one was, and go back to where that one was (or its start).
@@ -312,7 +314,7 @@ export default function App() {
           fileId.current = msg.id;
         }
         setCode(msg.code);
-        setProject(msg.mainPath ? { mainPath: msg.mainPath, files: msg.files ?? [] } : null);
+        setProject(msg.mainPath ? { mainPath: msg.mainPath, files: msg.files ?? [], classpath: msg.classpath ?? [], workDir: msg.workDir ?? null } : null);
       }
       if (msg.type === 'theme' && (msg.theme === 'dark' || msg.theme === 'light')) setTheme(msg.theme);
     };

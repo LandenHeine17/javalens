@@ -163,6 +163,46 @@ class TracerTest {
     }
 
     @Test
+    void projectJarsAndDataFilesWork() throws Exception {
+        Path project = Files.createTempDirectory("lens project");
+        Compiler.Result c = null;
+        try {
+            // A library jar, like lib/commons-csv.jar in a class project.
+            Path libSrc = Files.createDirectories(project.resolve("libsrc/lib"));
+            Files.writeString(libSrc.resolve("Shout.java"), "package lib; public class Shout { public static String up(String s) { return s.toUpperCase(); } }");
+            Path libOut = Files.createDirectories(project.resolve("libout"));
+            assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                    "-d", libOut.toString(), libSrc.resolve("Shout.java").toString()));
+            Path jar = Files.createDirectories(project.resolve("lib")).resolve("shout.jar");
+            try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+                out.putNextEntry(new java.util.jar.JarEntry("lib/Shout.class"));
+                out.write(Files.readAllBytes(libOut.resolve("lib/Shout.class")));
+                out.closeEntry();
+            }
+            // A data file the program reads by a path relative to the project folder.
+            Files.createDirectories(project.resolve("data"));
+            Files.writeString(project.resolve("data/word.txt"), "hello");
+
+            String main = """
+                    import java.nio.file.*;
+                    public class App {
+                        public static void main(String[] args) throws Exception {
+                            String word = Files.readString(Path.of("data/word.txt"));
+                            System.out.println(lib.Shout.up(word));
+                        }
+                    }""";
+            c = Compiler.compile(main, "App.java", java.util.List.of(), java.util.List.of(jar), project);
+            assertTrue(c.ok(), "compile: " + c.diags());
+            String json = Tracer.run(c, "");
+            assertEquals("\"HELLO\\n\"", stdoutOf(json));
+            assertFalse(json.contains("\"file\":"), "library code isn't stepped into");
+        } finally {
+            if (c != null) Compiler.deleteQuietly(c.dir());
+            Compiler.deleteQuietly(project);
+        }
+    }
+
+    @Test
     void errorsInOtherFilesSayWhichFile() throws Exception {
         Compiler.Result c = Compiler.compile(
                 "package p; public class Main { public static void main(String[] a) { new p.util.Helper().go(); } }",

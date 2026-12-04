@@ -7,6 +7,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +21,9 @@ import java.util.zip.GZIPOutputStream;
  * <pre>
  * POST /run       {"code", "stdin"}        -> trace JSON (a snapshot per executed line)
  *                 optional, for a multi-file project (VS Code): "mainPath" and "fileCount" N plus
- *                 "file.0.path", "file.0.code" ... "file.N-1.code" (paths relative to the source root)
+ *                 "file.0.path", "file.0.code" ... "file.N-1.code" (paths relative to the source root),
+ *                 "classpath" (the project's jars, one absolute path per line) and "workDir" (the folder
+ *                 the program runs in, so it finds its data files); both ignored in class mode
  * POST /count     same body                -> {"count": number of lines executed}   (Big-O chart)
  * POST /complete, /hover, /signature  {"code", "line", "col"}  -> editor help
  * GET  /version                            -> {"version", "latest", "url"}          (update badge)
@@ -63,7 +68,11 @@ public final class Api {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             Map<String, String> req = Json.parseFlatObject(body);
             long start = System.nanoTime();
-            compiled = Compiler.compile(req.getOrDefault("code", ""), req.get("mainPath"), otherFiles(req));
+            // Jars and a run folder are the user's own files on this computer: never in class mode,
+            // where the server belongs to the teacher and the request comes from a student.
+            List<Path> jars = room == null ? jars(req.get("classpath")) : List.of();
+            Path workDir = room == null ? workDir(req.get("workDir")) : null;
+            compiled = Compiler.compile(req.getOrDefault("code", ""), req.get("mainPath"), otherFiles(req), jars, workDir);
 
             String diags = diagnosticsJson(compiled);
             if (!compiled.ok()) {
@@ -95,6 +104,30 @@ public final class Api {
             if (path != null && code != null) out.add(new Compiler.Source(path, code));
         }
         return out;
+    }
+
+    /** The jars named in "classpath" (one absolute path per line) that exist. */
+    private static List<Path> jars(String field) {
+        List<Path> out = new ArrayList<>();
+        if (field == null) return out;
+        for (String line : field.split("\n")) {
+            if (line.isBlank() || !line.endsWith(".jar")) continue;
+            try {
+                Path p = Path.of(line.strip());
+                if (p.isAbsolute() && Files.isRegularFile(p)) out.add(p);
+            } catch (InvalidPathException ignored) { }
+        }
+        return out;
+    }
+
+    private static Path workDir(String field) {
+        if (field == null || field.isBlank()) return null;
+        try {
+            Path p = Path.of(field);
+            return p.isAbsolute() && Files.isDirectory(p) ? p : null;
+        } catch (InvalidPathException e) {
+            return null;
+        }
     }
 
     interface AssistFn { String apply(String code, int line, int col); }

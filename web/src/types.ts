@@ -65,6 +65,8 @@ export interface Diagnostic {
 export interface Project {
   mainPath: string;
   files: { path: string; code: string }[];
+  classpath?: string[]; // the project's jars (absolute paths)
+  workDir?: string | null; // the folder the program runs in, so it finds its data files
 }
 
 /** A user class's methods and their bytecode size: the "Code" segment of the memory layout. */

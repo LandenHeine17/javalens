@@ -29,9 +29,24 @@ public final class Compiler {
      * finalLocals: "SimpleClass.method.var" for every local/parameter declared final (javac drops
      * that from the class file, so we read it from the source). stringLiterals: every "..." literal.
      * mainSource: the main file's path relative to the source root (what JDI reports as its source path).
+     * jars: library jars of the project (VS Code), on the classpath when compiling and running.
+     * workDir: the folder the program runs in, so it finds its data files (null: wherever the server runs).
      */
     public record Result(boolean ok, Path dir, String mainClass, Set<String> userClasses, List<Diag> diags,
-                         Set<String> finalLocals, Set<String> stringLiterals, String mainSource) {}
+                         Set<String> finalLocals, Set<String> stringLiterals, String mainSource,
+                         List<Path> jars, Path workDir) {
+        public Result(boolean ok, Path dir, String mainClass, Set<String> userClasses, List<Diag> diags,
+                      Set<String> finalLocals, Set<String> stringLiterals, String mainSource) {
+            this(ok, dir, mainClass, userClasses, diags, finalLocals, stringLiterals, mainSource, List.of(), null);
+        }
+
+        /** The program's classpath: its compiled classes, then the project's jars. */
+        public String classpath() {
+            StringBuilder cp = new StringBuilder(dir.toString());
+            for (Path jar : jars) cp.append(java.io.File.pathSeparator).append(jar);
+            return cp.toString();
+        }
+    }
 
     private static final Pattern PUBLIC_CLASS =
             Pattern.compile("public\\s+(?:(?:final|abstract)\\s+)*(?:class|interface|enum|record)\\s+(\\w+)");
@@ -54,6 +69,12 @@ public final class Compiler {
      * the source root, so imports between files and packages work). Paths are relative to that root.
      */
     public static Result compile(String code, String mainPath, List<Source> others) throws IOException {
+        return compile(code, mainPath, others, List.of(), null);
+    }
+
+    /** A project with library jars and a folder to run in (VS Code, never class mode). */
+    public static Result compile(String code, String mainPath, List<Source> others, List<Path> jars, Path workDir) throws IOException {
+        jars = List.copyOf(jars);
         String mainRel = mainPath != null && !mainPath.isBlank() ? mainPath : fileNameFor(code);
         Path dir = Files.createTempDirectory("javalens");
         Path srcRoot = dir.resolve("src");
@@ -76,8 +97,13 @@ public final class Compiler {
         try (StandardJavaFileManager fm = javac.getStandardFileManager(collector, null, null)) {
             // Compile only the main file; javac pulls in the other files it actually uses from the
             // source path. Unrelated files sitting in the same folder (even broken ones) never matter.
-            List<String> options = List.of("-g", "-d", dir.toString(), "-sourcepath", srcRoot.toString(),
-                    "-implicit:class", "-Xlint:none", "-proc:none");
+            List<String> options = new ArrayList<>(List.of("-g", "-d", dir.toString(), "-sourcepath", srcRoot.toString(),
+                    "-implicit:class", "-Xlint:none", "-proc:none"));
+            if (!jars.isEmpty()) {
+                StringBuilder cp = new StringBuilder();
+                for (Path jar : jars) cp.append(cp.isEmpty() ? "" : java.io.File.pathSeparator).append(jar);
+                options.addAll(List.of("-classpath", cp.toString()));
+            }
             JavacTask task = (JavacTask) javac.getTask(null, fm, collector, options, null, fm.getJavaFileObjectsFromPaths(List.of(mainSrc)));
             task.addTaskListener(new TaskListener() {
                 @Override public void finished(TaskEvent e) {
@@ -101,7 +127,7 @@ public final class Compiler {
             diags.add(new Diag(d.getLineNumber(), col, col + len, d.getMessage(Locale.ENGLISH), sev, file));
         }
         String mainSource = mainRel.replace('\\', '/');
-        if (!ok) return new Result(false, dir, null, Set.of(), diags, finalLocals, literals, mainSource);
+        if (!ok) return new Result(false, dir, null, Set.of(), diags, finalLocals, literals, mainSource, jars, workDir);
 
         // Every compiled class by its full name (edu.unl.raikes.memory.Application), packages included.
         Set<String> classes = new LinkedHashSet<>();
@@ -115,12 +141,12 @@ public final class Compiler {
         Matcher pkg = PACKAGE.matcher(code);
         String simple = Path.of(mainRel).getFileName().toString().replace(".java", "");
         String preferred = (pkg.find() ? pkg.group(1) + "." : "") + simple;
-        String mainClass = findMainClass(dir, classes, preferred);
+        String mainClass = findMainClass(dir, jars, classes, preferred);
         if (mainClass == null) {
             diags.add(new Diag(1, 1, 2, "No main method found. Add: public static void main(String[] args)", "error"));
-            return new Result(false, dir, null, classes, diags, finalLocals, literals, mainSource);
+            return new Result(false, dir, null, classes, diags, finalLocals, literals, mainSource, jars, workDir);
         }
-        return new Result(true, dir, mainClass, classes, diags, finalLocals, literals, mainSource);
+        return new Result(true, dir, mainClass, classes, diags, finalLocals, literals, mainSource, jars, workDir);
     }
 
     /** Where a source file goes under the temp source root; refuses paths that would escape it. */
@@ -166,8 +192,13 @@ public final class Compiler {
     }
 
     /** Load classes WITHOUT initializing them (so no student code runs here) and look for a main method. */
-    private static String findMainClass(Path dir, Set<String> classes, String preferred) {
-        try (URLClassLoader loader = new URLClassLoader(new java.net.URL[]{dir.toUri().toURL()}, null)) {
+    private static String findMainClass(Path dir, List<Path> jars, Set<String> classes, String preferred) {
+        List<java.net.URL> urls = new ArrayList<>();
+        try {
+            urls.add(dir.toUri().toURL());
+            for (Path jar : jars) urls.add(jar.toUri().toURL());
+        } catch (java.net.MalformedURLException e) { return null; }
+        try (URLClassLoader loader = new URLClassLoader(urls.toArray(new java.net.URL[0]), null)) {
             List<String> order = new ArrayList<>();
             order.add(preferred);
             order.addAll(classes);
