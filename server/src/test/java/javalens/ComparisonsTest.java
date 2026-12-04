@@ -95,6 +95,55 @@ class ComparisonsTest {
     }
 
     @Test
+    void aCompareThatStartsWithALoopCountsOnceAndLambdasAreLeftOut() throws Exception {
+        String code = """
+                import java.util.*;
+                public class Words {
+                    static class ByLetters implements Comparator<String> {
+                        public int compare(String a, String b) {
+                            int i = 0;
+                            while (i < a.length() && i < b.length()) {
+                                if (a.charAt(i) != b.charAt(i)) return a.charAt(i) - b.charAt(i);
+                                i++;
+                            }
+                            return a.length() - b.length();
+                        }
+                    }
+                    static class Loop implements Comparator<String> {
+                        public int compare(String a, String b) {
+                            while (a.length() > 99) a = a.substring(1);
+                            return a.compareTo(b);
+                        }
+                    }
+                    public static void main(String[] args) {
+                        List<String> w = new ArrayList<>(List.of("bbb", "bba", "abc"));
+                        w.sort(new Loop());
+                        w.sort((x, y) -> y.compareTo(x));
+                        System.out.println(w);
+                    }
+                }""";
+        String json = compare(code);
+        Matcher n = Pattern.compile("\"n\":(\\d+),\"cls\":\"([^\"]+)\"").matcher(json);
+        int count = 0;
+        while (n.find()) {
+            assertEquals(++count, Integer.parseInt(n.group(1)), json);
+            assertEquals("Words.Loop", n.group(2), "lambdas aren't listed");
+        }
+        assertTrue(count >= 2 && count <= 3, "3 strings take 2 or 3 comparisons, each counted once: " + json);
+        // Stepping through the last call starts in it, not at a re-hit of an earlier one.
+        Compiler.Result c = Compiler.compile(code);
+        try {
+            String trace = Tracer.runFromCompare(c, "", count);
+            assertTrue(trace.contains("\"stdout\":\"[bbb, bba, abc]\\n\""), trace.substring(0, Math.min(300, trace.length())));
+            Matcher first = Pattern.compile("\"steps\":\\[\\{\"kind\":\"line\",\"line\":(\\d+)").matcher(trace);
+            assertTrue(first.find());
+            assertEquals(15, Integer.parseInt(first.group(1)), "starts in Loop.compare (its while line)");
+        } finally {
+            Compiler.deleteQuietly(c.dir());
+        }
+    }
+
+    @Test
     void aTraceCanStartAtTheNthCompareCall() throws Exception {
         // The first compareTo call: its number comes from the Compare run.
         Matcher call = Pattern.compile("\"n\":(\\d+),\"cls\":\"Songs.Song\"").matcher(compare(SONGS));

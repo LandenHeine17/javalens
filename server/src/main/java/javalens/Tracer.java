@@ -91,6 +91,12 @@ public final class Tracer {
     private int startAtCall = 0;
     private int compareHits = 0;
     private final Set<Method> compareBreakpoints = new HashSet<>(); // a nested class matches two class filters: one breakpoint each
+    private Method inCall; // the compare call being skipped, until it returns
+    private int inCallDepth;
+
+    private static int frameCount(ThreadReference t) {
+        try { return t.frameCount(); } catch (IncompatibleThreadStateException e) { return -1; }
+    }
 
     private Tracer(Compiler.Result compiled, String stdin, boolean countOnly) {
         this.compiled = compiled;
@@ -231,7 +237,8 @@ public final class Tracer {
             cpr.enable();
         }
 
-        long deadline = System.currentTimeMillis() + (countOnly ? COUNT_TIMEOUT_MS : TIMEOUT_MS);
+        long deadline = System.currentTimeMillis() + (countOnly ? COUNT_TIMEOUT_MS : TIMEOUT_MS)
+                + (startAtCall > 0 ? Comparisons.TIMEOUT_MS : 0); // reaching call n takes up to as long as the Compare run
         boolean tracing = false;
         try {
             loop:
@@ -273,13 +280,29 @@ public final class Tracer {
                             }
                             if (found) break;
                         }
-                    } else if (e instanceof BreakpointEvent && !tracing && startAtCall > 0 && ++compareHits < startAtCall) {
-                        // an earlier compare call: keep going at full speed
+                    } else if (e instanceof MethodExitEvent me && !tracing) {
+                        if (me.method().equals(inCall) && frameCount(me.thread()) == inCallDepth) {
+                            inCall = null;
+                            erm.deleteEventRequests(List.of(me.request()));
+                        }
+                    } else if (e instanceof BreakpointEvent be && !tracing && startAtCall > 0
+                            && be.location().method().equals(inCall) && frameCount(be.thread()) == inCallDepth) {
+                        // the same call again: its first line is a loop's condition
+                    } else if (e instanceof BreakpointEvent be && !tracing && startAtCall > 0 && ++compareHits < startAtCall) {
+                        // an earlier compare call: keep going at full speed, noting it until it returns
+                        inCall = be.location().method();
+                        inCallDepth = frameCount(be.thread());
+                        MethodExitRequest exit = erm.createMethodExitRequest(); // on only during the call: method exits slow the program
+                        exit.addThreadFilter(be.thread());
+                        exit.addClassFilter(inCall.declaringType());
+                        exit.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+                        exit.enable();
                     } else if (e instanceof BreakpointEvent be && !tracing) {
                         tracing = true;
                         ThreadReference t = be.thread();
                         erm.deleteEventRequests(erm.breakpointRequests());
                         erm.deleteEventRequests(erm.classPrepareRequests()); // the watches below add their own
+                        erm.deleteEventRequests(erm.methodExitRequests()); // from skipping compare calls
                         if (!countOnly) internLiterals(t); // before stepping starts, so no step events come from it
 
                         List<String> skip = excluded();
@@ -330,9 +353,11 @@ public final class Tracer {
                         boolean thrownByUser = isUserCode(thrownIn);
                         // A test: what the test throws (a failed assert too) is caught by the runner, but
                         // for the student it's where the test stops.
+                        // (InvocationTargetException is only the wrapper of a failed @Before/@After call.)
                         if (caughtAt != null && compiled.isTestRun()
                                 && caughtAt.declaringType().name().equals(compiled.mainClass())
-                                && (thrownByUser || thrownIn.startsWith("org.junit."))) {
+                                && caughtAt.method().name().equals("main")
+                                && !ee.exception().referenceType().name().equals("java.lang.reflect.InvocationTargetException")) {
                             caughtAt = null;
                             thrownByUser = true;
                         }

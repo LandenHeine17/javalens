@@ -299,6 +299,24 @@ class TracerTest {
     }
 
     @Test
+    void aTestThatCrashesInsideJavaShowsWhere() throws Exception {
+        String test = """
+                import java.util.*;
+                import org.junit.Test;
+                public class ListTest {
+                    @Test public void tooFar() {
+                        List<Integer> xs = new ArrayList<>(List.of(1, 2));
+                        int x = xs.get(5);
+                    }
+                }""";
+        String json = traceTest("ListTest.java", test, java.util.List.of(), "ListTest", "tooFar");
+        assertTrue(stdoutOf(json).startsWith("\"Test failed: tooFar"), json);
+        Matcher m = Pattern.compile("\"exception\":\"java.lang.IndexOutOfBoundsException[^\"]*\"(,\"caught\":true)?").matcher(json);
+        assertTrue(m.find(), "the exception thrown inside ArrayList is a step");
+        assertNull(m.group(1), "shown as where the test stops");
+    }
+
+    @Test
     void aMissingTestSaysSo() throws Exception {
         var others = java.util.List.of(new Compiler.Source("music/Song.java", SONG));
         String json = traceTest("music/SongTest.java", SONG_TEST, others, "music.SongTest", "renamedTest");

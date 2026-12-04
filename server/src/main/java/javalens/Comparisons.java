@@ -50,7 +50,7 @@ final class Comparisons {
      */
     static List<Method> compareMethodsOf(ReferenceType rt) {
         List<Method> out = new ArrayList<>();
-        if (!(rt instanceof ClassType ct)) return out;
+        if (!(rt instanceof ClassType ct) || rt.name().contains("$$") || rt.name().contains("/")) return out; // lambdas' generated classes
         boolean comparator = false, comparable = false;
         for (InterfaceType i : ct.allInterfaces()) {
             comparator |= i.name().equals("java.util.Comparator");
@@ -141,6 +141,10 @@ final class Comparisons {
     private void called(ThreadReference t, Method m) {
         try {
             List<StackFrame> frames = t.frames(); // one round trip for the whole stack
+            Deque<Pending> open = pending.get(t);
+            if (open != null && !open.isEmpty() && open.peek().method().equals(m) && open.peek().depth() == frames.size()) {
+                return; // the same call again: its first line is a loop's condition
+            }
             StackFrame f = frames.get(0);
             List<Value> args = f.getArgumentValues();
             Value a, b;
