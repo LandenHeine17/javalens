@@ -29,7 +29,7 @@ export default defineConfig({
     port: 5173,
     // every server endpoint lives on the Java server
     proxy: Object.fromEntries(
-      ['/run', '/count', '/complete', '/hover', '/signature', '/version', '/ping'].map((p) => [p, 'http://127.0.0.1:7070']),
+      ['/run', '/count', '/compare', '/complete', '/hover', '/signature', '/version', '/ping'].map((p) => [p, 'http://127.0.0.1:7070']),
     ),
     fs: { allow: ['..'] }, // lets the app import the shared ../samples folder
   },

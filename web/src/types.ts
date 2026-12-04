@@ -86,3 +86,26 @@ export type CountResult =
   | { ok: true; end: EndReason; count: number; ms: number }
   | { ok: false; error: 'compile'; diagnostics: Diagnostic[] }
   | { ok: false; error: 'server'; message: string };
+
+/** One call to the student's compare(a, b) or compareTo(o) (the Compare tab, POST /compare). */
+export interface CompareCall {
+  n: number; // 1, 2, 3... in the order they were called
+  cls: string; // the class whose compare method ran
+  a: number | null; // object ids (null: a null argument)
+  b: number | null;
+  r?: number; // what it returned (absent if the run stopped mid-call)
+  caller?: string; // the student method that asked: the test, or the student's own sort
+  line?: number;
+  file?: string; // the caller's file, when it isn't the main file
+  via?: string; // the library sort in between, e.g. "ArrayList.sort"
+}
+
+export interface CompareObject {
+  type: string;
+  fields: [string, string][]; // name, value as text
+}
+
+export type CompareResult =
+  | { ok: true; end: 'finished' | 'timeout' | 'limit'; started: number; calls: CompareCall[]; objects: Record<string, CompareObject>; ms: number }
+  | { ok: false; error: 'compile'; diagnostics: Diagnostic[] }
+  | { ok: false; error: 'server'; message: string };

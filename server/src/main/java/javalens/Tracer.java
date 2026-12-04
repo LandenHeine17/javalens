@@ -87,14 +87,30 @@ public final class Tracer {
     private Map<Long, String> prevHeapJson = Map.of();
     private String prevStatics = "";
 
+    /** > 0: recording starts at the n-th call of a compare/compareTo method (the Compare tab's "step through"). */
+    private int startAtCall = 0;
+    private int compareHits = 0;
+    private final Set<Method> compareBreakpoints = new HashSet<>(); // a nested class matches two class filters: one breakpoint each
+
     private Tracer(Compiler.Result compiled, String stdin, boolean countOnly) {
         this.compiled = compiled;
         this.stdin = stdin == null ? "" : stdin;
         this.countOnly = countOnly;
     }
 
+    /**
+     * Starts the program's JVM under the debugger, suspended. started[0] gets the process when it
+     * isn't the VM's own (vm.process() is null then).
+     */
+    static VirtualMachine start(Compiler.Result compiled, Process[] started) throws Exception {
+        return compiled.workDir() == null ? launch(compiled) : launchIn(compiled, compiled.workDir(), started);
+    }
+
+    static void track(Process p) { LIVE.add(p); }
+    static void untrack(Process p) { LIVE.remove(p); }
+
     /** Starts the program's JVM under the debugger, in the server's own folder. */
-    private VirtualMachine launch() throws Exception {
+    private static VirtualMachine launch(Compiler.Result compiled) throws Exception {
         LaunchingConnector conn = Bootstrap.virtualMachineManager().defaultConnector();
         Map<String, Connector.Argument> args = conn.defaultArguments();
         args.get("main").setValue(compiled.mainClass());
@@ -108,7 +124,7 @@ public final class Tracer {
      * The launching connector can't choose a folder, so start the JVM ourselves and have its debug
      * agent connect back to us on a loopback port.
      */
-    private VirtualMachine launchIn(java.nio.file.Path workDir, Process[] started) throws Exception {
+    private static VirtualMachine launchIn(Compiler.Result compiled, java.nio.file.Path workDir, Process[] started) throws Exception {
         ListeningConnector conn = null;
         for (ListeningConnector c : Bootstrap.virtualMachineManager().listeningConnectors()) {
             if (c.transport().name().equals("dt_socket")) conn = c;
@@ -169,6 +185,13 @@ public final class Tracer {
         return new Tracer(compiled, stdin, false).trace();
     }
 
+    /** Like run, but recording starts at the n-th compare/compareTo call (numbered like Comparisons does). */
+    public static String runFromCompare(Compiler.Result compiled, String stdin, int call) throws Exception {
+        Tracer t = new Tracer(compiled, stdin, false);
+        t.startAtCall = call;
+        return t.trace();
+    }
+
     /** Runs without recording snapshots and returns {"ok":true,"end":...,"count":lines executed}. */
     public static String count(Compiler.Result compiled, String stdin) throws Exception {
         return new Tracer(compiled, stdin, true).trace();
@@ -178,7 +201,7 @@ public final class Tracer {
 
     private String trace() throws Exception {
         Process[] started = new Process[1];
-        VirtualMachine vm = compiled.workDir() == null ? launch() : launchIn(compiled.workDir(), started);
+        VirtualMachine vm = start(compiled, started);
         this.vm = vm;
         Process proc = vm.process() != null ? vm.process() : started[0];
         LIVE.add(proc);
@@ -193,9 +216,20 @@ public final class Tracer {
 
         // Wait until the class recording starts in is loaded, then break at the start of that method
         // (main, or the test being run: the setup before it runs at full speed).
-        ClassPrepareRequest cpr = erm.createClassPrepareRequest();
-        cpr.addClassFilter(compiled.startClassOrMain());
-        cpr.enable();
+        // Or, for "start at compare call n", at the compare methods of every student class.
+        if (startAtCall > 0) {
+            for (String name : compiled.userClasses()) {
+                for (String pattern : new String[]{name, name + "$*"}) {
+                    ClassPrepareRequest r = erm.createClassPrepareRequest();
+                    r.addClassFilter(pattern);
+                    r.enable();
+                }
+            }
+        } else {
+            ClassPrepareRequest cpr = erm.createClassPrepareRequest();
+            cpr.addClassFilter(compiled.startClassOrMain());
+            cpr.enable();
+        }
 
         long deadline = System.currentTimeMillis() + (countOnly ? COUNT_TIMEOUT_MS : TIMEOUT_MS);
         boolean tracing = false;
@@ -219,6 +253,13 @@ public final class Tracer {
                         if (obj != null) written.add(obj.uniqueID());
                     } else if (e instanceof ClassPrepareEvent cpe && tracing) {
                         if (watching && isUserCode(cpe.referenceType().name())) watch(cpe.referenceType());
+                    } else if (e instanceof ClassPrepareEvent cpe && startAtCall > 0) {
+                        for (Method m : Comparisons.compareMethodsOf(cpe.referenceType())) {
+                            if (!compareBreakpoints.add(m)) continue;
+                            BreakpointRequest bp = erm.createBreakpointRequest(m.location());
+                            bp.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD); // cheap to skip the earlier calls
+                            bp.enable();
+                        }
                     } else if (e instanceof ClassPrepareEvent cpe) {
                         // in the class or, for an inherited test method, a superclass
                         for (ReferenceType rt = cpe.referenceType(); rt != null;
@@ -232,10 +273,13 @@ public final class Tracer {
                             }
                             if (found) break;
                         }
+                    } else if (e instanceof BreakpointEvent && !tracing && startAtCall > 0 && ++compareHits < startAtCall) {
+                        // an earlier compare call: keep going at full speed
                     } else if (e instanceof BreakpointEvent be && !tracing) {
                         tracing = true;
                         ThreadReference t = be.thread();
                         erm.deleteEventRequests(erm.breakpointRequests());
+                        erm.deleteEventRequests(erm.classPrepareRequests()); // the watches below add their own
                         if (!countOnly) internLiterals(t); // before stepping starts, so no step events come from it
 
                         List<String> skip = excluded();
@@ -445,7 +489,8 @@ public final class Tracer {
         // Keep only frames in student code, ordered bottom (main) -> top.
         List<StackFrame> frames = new ArrayList<>();
         for (StackFrame f : all) {
-            if (isUserCode(f.location().declaringType().name())) frames.add(f);
+            // not the bridge methods javac adds for generics (compareTo(Object) calling compareTo(Song))
+            if (isUserCode(f.location().declaringType().name()) && !f.location().method().isBridge()) frames.add(f);
         }
         if (frames.isEmpty()) return;
         Collections.reverse(frames);

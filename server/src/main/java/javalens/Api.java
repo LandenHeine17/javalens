@@ -24,8 +24,10 @@ import java.util.zip.GZIPOutputStream;
  *                 "file.0.path", "file.0.code" ... "file.N-1.code" (paths relative to the source root),
  *                 "classpath" (the project's jars, one absolute path per line) and "workDir" (the folder
  *                 the program runs in, so it finds its data files); both ignored in class mode;
- *                 "runClass" + "runMethod": run that test method instead of main
+ *                 "runClass" + "runMethod": run that test method instead of main;
+ *                 "startAtCall" n: start recording at the n-th compare/compareTo call (not in class mode)
  * POST /count     same body                -> {"count": number of lines executed}   (Big-O chart)
+ * POST /compare   same body                -> {"calls", "objects"}: every compare call (Compare tab; not in class mode)
  * POST /complete, /hover, /signature  {"code", "line", "col"}  -> editor help
  * GET  /version                            -> {"version", "latest", "url"}          (update badge)
  * GET  /ping                               -> "javalens"                            (single-instance check)
@@ -43,8 +45,9 @@ public final class Api {
 
     public static void register(HttpServer server, ClassRoom classRoom) {
         room = classRoom;
-        context(server, "/run", ClassRoom.Kind.RUN, ex -> handleRun(ex, false));
-        context(server, "/count", ClassRoom.Kind.RUN, ex -> handleRun(ex, true));
+        context(server, "/run", ClassRoom.Kind.RUN, ex -> handleRun(ex, Mode.TRACE));
+        context(server, "/count", ClassRoom.Kind.RUN, ex -> handleRun(ex, Mode.COUNT));
+        context(server, "/compare", ClassRoom.Kind.RUN, ex -> handleRun(ex, Mode.COMPARE));
         context(server, "/complete", ClassRoom.Kind.HELP, ex -> handleAssist(ex, Assist::complete));
         context(server, "/hover", ClassRoom.Kind.HELP, ex -> handleAssist(ex, Assist::hover));
         context(server, "/signature", ClassRoom.Kind.HELP, ex -> handleAssist(ex, Assist::signature));
@@ -59,9 +62,15 @@ public final class Api {
         server.createContext(path, room != null ? room.guard(kind, h) : h);
     }
 
-    private static void handleRun(HttpExchange ex, boolean countOnly) throws IOException {
+    private enum Mode { TRACE, COUNT, COMPARE }
+
+    private static void handleRun(HttpExchange ex, Mode mode) throws IOException {
         if (!ex.getRequestMethod().equals("POST")) {
             sendJson(ex, 405, "{\"ok\":false,\"error\":\"POST only\"}");
+            return;
+        }
+        if (mode == Mode.COMPARE && room != null) { // runs outside the sandbox's tracer: never in class mode
+            sendJson(ex, 200, "{\"ok\":false,\"error\":\"server\",\"message\":\"The Compare tab isn't available in class mode.\"}");
             return;
         }
         Compiler.Result compiled = null;
@@ -82,8 +91,14 @@ public final class Api {
                 return;
             }
             String stdin = req.getOrDefault("stdin", "");
-            String trace = room != null ? Sandbox.trace(compiled, stdin, countOnly) // class mode: never run student code unsandboxed
-                    : countOnly ? Tracer.count(compiled, stdin) : Tracer.run(compiled, stdin);
+            int startAtCall = 0;
+            try { startAtCall = Integer.parseInt(req.getOrDefault("startAtCall", "0")); } catch (NumberFormatException ignored) { }
+            String trace = room != null ? Sandbox.trace(compiled, stdin, mode == Mode.COUNT) // class mode: never run student code unsandboxed
+                    : switch (mode) {
+                        case COUNT -> Tracer.count(compiled, stdin);
+                        case COMPARE -> Comparisons.run(compiled, stdin);
+                        case TRACE -> startAtCall > 0 ? Tracer.runFromCompare(compiled, stdin, startAtCall) : Tracer.run(compiled, stdin);
+                    };
             long totalMs = (System.nanoTime() - start) / 1_000_000;
             // Splice diagnostics (warnings) and timing into the trace object.
             sendJson(ex, 200, trace.substring(0, trace.length() - 1)

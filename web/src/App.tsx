@@ -7,11 +7,12 @@ import AlgoView from './AlgoView';
 import { buildLayout } from './memoryLayout';
 import CallTree from './CallTree';
 import Growth from './Growth';
+import CompareView from './CompareView';
 import Timeline from './Timeline';
 import Splitter from './Splitter';
 import {
   AArrowDown, AArrowUp, ArrowDownUp, Binary, BookOpen, Bug, Check, ChevronDown, CircleAlert, CircleCheck, FlaskConical, Hash, Keyboard, Layers,
-  LoaderCircle, Network, Moon, PanelLeftClose, PanelLeftOpen, Play, RectangleVertical, Share2, ChevronsDown, ChevronsUp, Sparkles, Sun, Terminal, TrendingUp, TriangleAlert,
+  LoaderCircle, Network, Moon, PanelLeftClose, PanelLeftOpen, Play, RectangleVertical, Scale, Share2, ChevronsDown, ChevronsUp, Sparkles, Sun, Terminal, TrendingUp, TriangleAlert,
 } from 'lucide-react';
 import { exceptionName, firstSeen, handlerKind, indexVariableNames, lineCounts, stepChanges, unwoundFrames } from './analysis';
 import { defaultSample, samples } from './samples';
@@ -75,7 +76,7 @@ function exceptionPath(step: Step, code: string): string {
 }
 
 type Status = { kind: 'idle' | 'running' | 'ok' | 'compile' | 'error'; text: string };
-type Tab = 'memory' | 'map' | 'space' | 'algo' | 'tree' | 'growth';
+type Tab = 'memory' | 'map' | 'space' | 'algo' | 'tree' | 'growth' | 'compare';
 const TAB_LIST: [Tab, string, typeof Layers][] = [
   ['memory', 'Memory', Layers],
   ['map', 'Memory map', Binary],
@@ -83,8 +84,11 @@ const TAB_LIST: [Tab, string, typeof Layers][] = [
   ['algo', 'Sort & Search', ArrowDownUp],
   ['tree', 'Call tree', Network],
   ['growth', 'Growth', TrendingUp],
+  ['compare', 'Compare', Scale],
 ];
-const TABS: Tab[] = ['memory', 'map', 'space', 'algo', 'tree', 'growth'];
+const TABS: Tab[] = ['memory', 'map', 'space', 'algo', 'tree', 'growth', 'compare'];
+/** Tabs that make their own runs instead of showing the trace's steps. */
+const OWN_RUN = new Set<Tab>(['growth', 'compare']);
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -114,6 +118,7 @@ export default function App() {
   const [stdin, setStdin] = useState('');
   const [project, setProject] = useState<Project | null>(null); // other files of the program (VS Code)
   const [chosenTarget, setChosenTarget] = useState<RunTarget | null>(null); // main or a test, as picked next to Run
+  const [startAtCall, setStartAtCall] = useState<number | null>(null); // the Compare tab's "step through this call"
   const [showStdin, setShowStdin] = useState(false);
   const [live, setLive] = useState(true);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -233,14 +238,15 @@ export default function App() {
     return [...byClass];
   }, [tests]);
 
-  const run = useCallback(async (source: string, input: string, proj: Project | null, tgt: RunTarget) => {
+  const run = useCallback(async (source: string, input: string, proj: Project | null, tgt: RunTarget, fromCall: number | null = null) => {
     if (!source.trim()) return; // nothing to run yet (VS Code mode before the file arrives)
     abortRef.current?.abort(); // cancel an older run that is still in flight
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setStatus({ kind: 'running', text: 'running…' });
     try {
-      const data: RunResult = await fetchRun({ code: source, stdin: input, ...projectFields(proj), ...targetFields(tgt) }, ctrl.signal);
+      const fields = { code: source, stdin: input, ...projectFields(proj), ...targetFields(tgt), ...(fromCall ? { startAtCall: String(fromCall) } : {}) };
+      const data: RunResult = await fetchRun(fields, ctrl.signal);
       if (data.ok) {
         setCodeSeg(data.code ?? []);
         setSteps(data.steps);
@@ -282,9 +288,22 @@ export default function App() {
   const liveDelay = appVersion?.classMode ? 1200 : 500;
   useEffect(() => {
     if (!live) return;
-    const t = setTimeout(() => run(code, stdin, project, target), liveDelay);
+    const t = setTimeout(() => run(code, stdin, project, target, startAtCall), liveDelay);
     return () => clearTimeout(t);
-  }, [code, stdin, project, target, live, run, liveDelay]);
+  }, [code, stdin, project, target, startAtCall, live, run, liveDelay]);
+
+  // Compare tab: run again, starting the step-by-step views at that compare call.
+  const stepThrough = (n: number) => {
+    setStartAtCall(n);
+    pendingStep.current = 0;
+    setPlaying(false);
+    setTab('memory');
+    if (!live) run(code, stdin, project, target, n);
+  };
+  const pickTargetFromMenu = (t: RunTarget) => {
+    setChosenTarget(t);
+    setStartAtCall(null);
+  };
 
   const loadSample = (name: string) => {
     const s = samples.find((x) => x.name === name);
@@ -294,6 +313,7 @@ export default function App() {
     setPlaying(false);
     setProject(null);
     setChosenTarget(null);
+    setStartAtCall(null);
     if (!live) run(s.code, stdin, null, MAIN);
   };
 
@@ -323,6 +343,7 @@ export default function App() {
           if (fileId.current) positions.current.set(fileId.current, { ...here.current });
           if (fileId.current) targets.current.set(fileId.current, chosenRef.current);
           setChosenTarget(targets.current.get(msg.id) ?? null);
+          setStartAtCall(null);
           const saved = positions.current.get(msg.id);
           pendingStep.current = saved?.step ?? 0;
           if (saved) setTab(saved.tab);
@@ -398,13 +419,13 @@ export default function App() {
         )}
 
         <div className="group">
-          <button className="btn primary" onClick={() => run(code, stdin, project, target)} title="Run the program now">
+          <button className="btn primary" onClick={() => run(code, stdin, project, target, startAtCall)} title="Run the program now">
             <Play size={15} fill="currentColor" /> Run
           </button>
           {tests.length > 0 && (
             <label className="select-wrap" title="What to run: the program's main, or one test (the setup before it isn't shown)">
               <FlaskConical size={15} />
-              <select value={target} onChange={(e) => setChosenTarget(e.target.value)} aria-label="What to run">
+              <select value={target} onChange={(e) => pickTargetFromMenu(e.target.value)} aria-label="What to run">
                 {hasMain(code) && <option value={MAIN}>main()</option>}
                 {testGroups.map(([cls, list]) => (
                   <optgroup key={cls} label={cls.slice(cls.lastIndexOf('.') + 1)}>
@@ -416,6 +437,11 @@ export default function App() {
               </select>
               <ChevronDown size={14} className="select-caret" />
             </label>
+          )}
+          {startAtCall !== null && (
+            <button className="on" onClick={() => setStartAtCall(null)} title="Start from the beginning again">
+              from compare call #{startAtCall.toLocaleString()} ✕
+            </button>
           )}
           <label className="switch" title="Re-run automatically as you type">
             <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
@@ -548,7 +574,7 @@ export default function App() {
               compactTop && (
                 <div className="compact-extra">
                   {!live && (
-                    <button onClick={() => run(code, stdin, project, target)} title="Run the program now" aria-label="Run">
+                    <button onClick={() => run(code, stdin, project, target, startAtCall)} title="Run the program now" aria-label="Run">
                       <Play size={14} fill="currentColor" />
                     </button>
                   )}
@@ -569,11 +595,11 @@ export default function App() {
               )
             }
           />
-          {!compactTop && tab !== 'growth' && step && (
+          {!compactTop && !OWN_RUN.has(tab) && step && (
             <div className="changes" aria-live="polite" title="What the last step changed">
               <span className="changes-label">{index === 0 ? 'start' : 'changed'}</span>
               {index === 0 ? (
-                <span className="muted">main() is about to run</span>
+                <span className="muted">{step.stack[step.stack.length - 1]?.method ?? 'main'}() is about to run</span>
               ) : changes.length ? (
                 changes.map((c, i) => (
                   <span className="change" key={i}>
@@ -605,7 +631,7 @@ export default function App() {
               <ChevronsUp size={15} />
             </button>
           </nav>
-          {tab !== 'growth' && step?.exception && (
+          {!OWN_RUN.has(tab) && step?.exception && (
             <div className={'banner ' + (step.caught ? 'catch' : 'error')}>
               <Bug size={16} />
               <span>
@@ -615,7 +641,7 @@ export default function App() {
               </span>
             </div>
           )}
-          {tab !== 'growth' && atEnd && END_MESSAGES[end] && (
+          {!OWN_RUN.has(tab) && atEnd && END_MESSAGES[end] && (
             <div className="banner warn">
               <TriangleAlert size={16} /> {END_MESSAGES[end]}
             </div>
@@ -628,9 +654,12 @@ export default function App() {
             {tab === 'space' && <AddressSpace steps={steps} step={step} prev={steps[index - 1]} index={index} layout={layout} />}
             {tab === 'tree' && <CallTree steps={steps} index={index} onPick={jumpTo} fontSize={fontSize} />}
             {tab === 'growth' && <Growth code={code} stdin={stdin} extra={{ ...projectFields(project), ...targetFields(target) }} />}
+            {tab === 'compare' && (
+              <CompareView code={code} stdin={stdin} extra={{ ...projectFields(project), ...targetFields(target) }} onStepThrough={stepThrough} />
+            )}
           </div>
           {!showCode && showStdin && stdinPanel}
-          {tab !== 'growth' && (
+          {!OWN_RUN.has(tab) && (
             <>
               {outputOpen && (
                 <Splitter
