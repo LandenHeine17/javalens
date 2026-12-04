@@ -31,14 +31,23 @@ public final class Compiler {
      * mainSource: the main file's path relative to the source root (what JDI reports as its source path).
      * jars: library jars of the project (VS Code), on the classpath when compiling and running.
      * workDir: the folder the program runs in, so it finds its data files (null: wherever the server runs).
+     * startClass / startMethod: where recording starts (everything before runs at full speed, unrecorded);
+     * null: at main. For a test, mainClass is a generated runner and these name the test method.
      */
     public record Result(boolean ok, Path dir, String mainClass, Set<String> userClasses, List<Diag> diags,
                          Set<String> finalLocals, Set<String> stringLiterals, String mainSource,
-                         List<Path> jars, Path workDir) {
+                         List<Path> jars, Path workDir, String startClass, String startMethod) {
         public Result(boolean ok, Path dir, String mainClass, Set<String> userClasses, List<Diag> diags,
                       Set<String> finalLocals, Set<String> stringLiterals, String mainSource) {
-            this(ok, dir, mainClass, userClasses, diags, finalLocals, stringLiterals, mainSource, List.of(), null);
+            this(ok, dir, mainClass, userClasses, diags, finalLocals, stringLiterals, mainSource, List.of(), null, null, null);
         }
+
+        /** The class whose method recording starts in. */
+        public String startClassOrMain() { return startClass != null ? startClass : mainClass; }
+        public String startMethodOrMain() { return startMethod != null ? startMethod : "main"; }
+
+        /** A test is running: the generated runner catches what the test throws. */
+        public boolean isTestRun() { return mainClass != null && mainClass.endsWith("." + TEST_RUNNER) || TEST_RUNNER.equals(mainClass); }
 
         /** The program's classpath: its compiled classes, then the project's jars. */
         public String classpath() {
@@ -69,11 +78,32 @@ public final class Compiler {
      * the source root, so imports between files and packages work). Paths are relative to that root.
      */
     public static Result compile(String code, String mainPath, List<Source> others) throws IOException {
-        return compile(code, mainPath, others, List.of(), null);
+        return compile(code, mainPath, others, List.of(), null, null);
     }
 
-    /** A project with library jars and a folder to run in (VS Code, never class mode). */
-    public static Result compile(String code, String mainPath, List<Source> others, List<Path> jars, Path workDir) throws IOException {
+    /** One test method to run instead of main: "edu.unl.raikes.SongTest" and "testEquals". */
+    public record TestTarget(String className, String method) {
+        private static final Pattern NAME = Pattern.compile("[A-Za-z_$][\\w$]*(\\.[A-Za-z_$][\\w$]*)*");
+        private static final Pattern METHOD = Pattern.compile("[A-Za-z_$][\\w$]*");
+
+        /** Null unless both are plain Java names (they go into generated source). */
+        public static TestTarget of(String className, String method) {
+            if (className == null || method == null || !NAME.matcher(className).matches() || !METHOD.matcher(method).matches()) return null;
+            return new TestTarget(className, method);
+        }
+
+        String pkg() { return className.contains(".") ? className.substring(0, className.lastIndexOf('.')) : ""; }
+        String simpleName() { return className.substring(className.lastIndexOf('.') + 1); }
+    }
+
+    static final String TEST_RUNNER = "JavaLensTestRun";
+
+    /**
+     * A project with library jars and a folder to run in (VS Code, never class mode), and optionally
+     * a test method to run instead of main.
+     */
+    public static Result compile(String code, String mainPath, List<Source> others, List<Path> jars, Path workDir,
+                                 TestTarget test) throws IOException {
         jars = List.copyOf(jars);
         String mainRel = mainPath != null && !mainPath.isBlank() ? mainPath : fileNameFor(code);
         Path dir = Files.createTempDirectory("javalens");
@@ -87,6 +117,20 @@ public final class Compiler {
             if (p.equals(mainSrc) || !p.toString().endsWith(".java")) continue;
             Files.writeString(p, s.code());
             sources.add(p);
+        }
+        // Tests: the JUnit stand-in (unless the project brings JUnit itself), and a runner whose
+        // main calls the test. javac compiles only the stand-in classes the code actually uses.
+        boolean usesJUnit = code.contains("org.junit") || others.stream().anyMatch(o -> o.code().contains("org.junit"));
+        if (usesJUnit && !jarsHave(jars, "org/junit/")) {
+            for (var e : JUnitShim.sources().entrySet()) {
+                Path p = place(srcRoot, e.getKey());
+                if (!Files.exists(p)) Files.writeString(p, e.getValue());
+            }
+        }
+        Path runnerSrc = null;
+        if (test != null) {
+            runnerSrc = place(srcRoot, (test.pkg().isEmpty() ? "" : test.pkg().replace('.', '/') + "/") + TEST_RUNNER + ".java");
+            Files.writeString(runnerSrc, testRunner(test));
         }
 
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
@@ -104,7 +148,8 @@ public final class Compiler {
                 for (Path jar : jars) cp.append(cp.isEmpty() ? "" : java.io.File.pathSeparator).append(jar);
                 options.addAll(List.of("-classpath", cp.toString()));
             }
-            JavacTask task = (JavacTask) javac.getTask(null, fm, collector, options, null, fm.getJavaFileObjectsFromPaths(List.of(mainSrc)));
+            List<Path> roots = runnerSrc == null ? List.of(mainSrc) : List.of(mainSrc, runnerSrc);
+            JavacTask task = (JavacTask) javac.getTask(null, fm, collector, options, null, fm.getJavaFileObjectsFromPaths(roots));
             task.addTaskListener(new TaskListener() {
                 @Override public void finished(TaskEvent e) {
                     if (e.getKind() == TaskEvent.Kind.PARSE) scanSource(e.getCompilationUnit(), finalLocals, literals);
@@ -114,8 +159,18 @@ public final class Compiler {
         }
 
         List<Diag> diags = new ArrayList<>();
+        boolean runnerFailed = false;
         for (Diagnostic<? extends JavaFileObject> d : collector.getDiagnostics()) {
             if (d.getKind() == Diagnostic.Kind.NOTE) continue;
+            if (runnerSrc != null && d.getSource() != null && Path.of(d.getSource().toUri()).equals(runnerSrc)) {
+                // The runner only fails to compile when the test isn't there (renamed, or no longer a test).
+                if (d.getKind() == Diagnostic.Kind.ERROR && !runnerFailed) {
+                    runnerFailed = true;
+                    diags.add(new Diag(1, 1, 2, "Can't find the test " + test.simpleName() + "." + test.method()
+                            + "(). Pick another one next to Run.", "error"));
+                }
+                continue;
+            }
             long len = Math.max(1, d.getEndPosition() - d.getStartPosition());
             long col = Math.max(1, d.getColumnNumber());
             String sev = d.getKind() == Diagnostic.Kind.ERROR ? "error" : "warning";
@@ -127,7 +182,7 @@ public final class Compiler {
             diags.add(new Diag(d.getLineNumber(), col, col + len, d.getMessage(Locale.ENGLISH), sev, file));
         }
         String mainSource = mainRel.replace('\\', '/');
-        if (!ok) return new Result(false, dir, null, Set.of(), diags, finalLocals, literals, mainSource, jars, workDir);
+        if (!ok) return new Result(false, dir, null, Set.of(), diags, finalLocals, literals, mainSource, jars, workDir, null, null);
 
         // Every compiled class by its full name (edu.unl.raikes.memory.Application), packages included.
         Set<String> classes = new LinkedHashSet<>();
@@ -135,7 +190,15 @@ public final class Compiler {
             files.filter(p -> p.toString().endsWith(".class"))
                  .map(p -> dir.relativize(p).toString().replace('\\', '/'))
                  .sorted()
-                 .forEach(n -> classes.add(n.substring(0, n.length() - ".class".length()).replace('/', '.')));
+                 .map(n -> n.substring(0, n.length() - ".class".length()).replace('/', '.'))
+                 // the stand-in and the runner aren't the student's code: never shown
+                 .filter(n -> !n.startsWith("org.junit.") && !n.equals(TEST_RUNNER) && !n.endsWith("." + TEST_RUNNER))
+                 .forEach(classes::add);
+        }
+        if (test != null) {
+            String runner = test.pkg().isEmpty() ? TEST_RUNNER : test.pkg() + "." + TEST_RUNNER;
+            return new Result(true, dir, runner, classes, diags, finalLocals, literals, mainSource, jars, workDir,
+                    test.className(), test.method());
         }
 
         Matcher pkg = PACKAGE.matcher(code);
@@ -144,9 +207,104 @@ public final class Compiler {
         String mainClass = findMainClass(dir, jars, classes, preferred);
         if (mainClass == null) {
             diags.add(new Diag(1, 1, 2, "No main method found. Add: public static void main(String[] args)", "error"));
-            return new Result(false, dir, null, classes, diags, finalLocals, literals, mainSource, jars, workDir);
+            return new Result(false, dir, null, classes, diags, finalLocals, literals, mainSource, jars, workDir, null, null);
         }
-        return new Result(true, dir, mainClass, classes, diags, finalLocals, literals, mainSource, jars, workDir);
+        return new Result(true, dir, mainClass, classes, diags, finalLocals, literals, mainSource, jars, workDir, null, null);
+    }
+
+    private static boolean jarsHave(List<Path> jars, String prefix) {
+        for (Path jar : jars) {
+            try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
+                if (jf.stream().anyMatch(e -> e.getName().startsWith(prefix))) return true;
+            } catch (IOException ignored) { }
+        }
+        return false;
+    }
+
+    /**
+     * The runner's source: set up like JUnit does (@BeforeAll/@BeforeClass, a new instance,
+     * @BeforeEach/@Before), call the test directly so the stack shows only the student's code, then
+     * @AfterEach/@After, and print whether it passed. In the test's package, so a package-private test
+     * class works. Tracing starts at the test method, so the setup runs at full speed.
+     */
+    private static String testRunner(TestTarget t) {
+        String pkg = t.pkg().isEmpty() ? "" : "package " + t.pkg() + ";\n";
+        return pkg + """
+                final class %1$s {
+                    public static void main(String[] args) throws Throwable {
+                        Class<?> c = %2$s.class;
+                        String name = "%3$s";
+                        call(c, null, true, "BeforeClass", "BeforeAll");
+                        java.lang.reflect.Constructor<?> k = c.getDeclaredConstructor();
+                        k.setAccessible(true);
+                        %2$s test = (%2$s) k.newInstance();
+                        try {
+                            call(c, test, false, "Before", "BeforeEach");
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            System.out.println("Setup failed before " + name + ": " + e.getCause());
+                            return;
+                        }
+                        Class<? extends Throwable> expected = expected(c, name);
+                        Throwable failure = null;
+                        try {
+                            test.%3$s();
+                        } catch (Throwable e) {
+                            failure = e;
+                        }
+                        try {
+                            call(c, test, false, "After", "AfterEach");
+                            call(c, null, true, "AfterClass", "AfterAll");
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            if (failure == null) failure = e.getCause();
+                        }
+                        if (expected != null) {
+                            if (failure == null) failure = new AssertionError("Expected exception: " + expected.getName());
+                            else if (expected.isInstance(failure)) failure = null;
+                        }
+                        if (failure == null) System.out.println("Test passed: " + name);
+                        else System.out.println("Test failed: " + name + "\\n  " + failure);
+                    }
+
+                    /** Runs the methods with one of these annotations (by simple name), superclasses' first. */
+                    private static void call(Class<?> c, Object on, boolean statics, String... annotations) throws Throwable {
+                        if (c == null || c == Object.class) return;
+                        call(c.getSuperclass(), on, statics, annotations);
+                        for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) != statics || m.getParameterCount() != 0) continue;
+                            for (java.lang.annotation.Annotation a : m.getAnnotations()) {
+                                String n = a.annotationType().getName();
+                                if (!n.startsWith("org.junit.")) continue;
+                                for (String want : annotations) {
+                                    if (a.annotationType().getSimpleName().equals(want)) {
+                                        m.setAccessible(true);
+                                        m.invoke(on);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    /** JUnit 4's @Test(expected = X.class). */
+                    @SuppressWarnings("unchecked")
+                    private static Class<? extends Throwable> expected(Class<?> c, String name) {
+                        for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+                            try {
+                                for (java.lang.annotation.Annotation a : k.getDeclaredMethod(name).getAnnotations()) {
+                                    if (!a.annotationType().getName().equals("org.junit.Test")) continue;
+                                    Object x = a.annotationType().getMethod("expected").invoke(a);
+                                    if (x instanceof Class<?> e && Throwable.class.isAssignableFrom(e) && !e.getSimpleName().equals("None")) {
+                                        return (Class<? extends Throwable>) e;
+                                    }
+                                }
+                                return null;
+                            } catch (ReflectiveOperationException e) {
+                                // not declared here: look in the superclass
+                            }
+                        }
+                        return null;
+                    }
+                }
+                """.formatted(TEST_RUNNER, t.simpleName(), t.method());
     }
 
     /** Where a source file goes under the temp source root; refuses paths that would escape it. */

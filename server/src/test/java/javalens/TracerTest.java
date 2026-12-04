@@ -191,7 +191,7 @@ class TracerTest {
                             System.out.println(lib.Shout.up(word));
                         }
                     }""";
-            c = Compiler.compile(main, "App.java", java.util.List.of(), java.util.List.of(jar), project);
+            c = Compiler.compile(main, "App.java", java.util.List.of(), java.util.List.of(jar), project, null);
             assertTrue(c.ok(), "compile: " + c.diags());
             String json = Tracer.run(c, "");
             assertEquals("\"HELLO\\n\"", stdoutOf(json));
@@ -200,6 +200,110 @@ class TracerTest {
             if (c != null) Compiler.deleteQuietly(c.dir());
             Compiler.deleteQuietly(project);
         }
+    }
+
+    /** Runs one test method of a project, like picking it next to Run. */
+    static String traceTest(String mainPath, String code, java.util.List<Compiler.Source> others, String cls, String method) throws Exception {
+        Compiler.Result c = Compiler.compile(code, mainPath, others, java.util.List.of(), null, Compiler.TestTarget.of(cls, method));
+        try {
+            if (!c.ok()) return "COMPILE_ERROR " + c.diags();
+            return Tracer.run(c, "");
+        } finally {
+            Compiler.deleteQuietly(c.dir());
+        }
+    }
+
+    private static final String SONG = """
+            package music;
+            public class Song implements Comparable<Song> {
+                private final String title;
+                private final int plays;
+                public Song(String title, int plays) { this.title = title; this.plays = plays; }
+                public int compareTo(Song other) {
+                    return Integer.compare(other.plays, plays);
+                }
+            }""";
+
+    private static final String SONG_TEST = """
+            package music;
+            import static org.junit.Assert.*;
+            import java.util.*;
+            import org.junit.Before;
+            import org.junit.Test;
+            public class SongTest {
+                private List<Song> songs;
+                @Before
+                public void setUp() {
+                    songs = new ArrayList<>();
+                    for (int i = 0; i < 2000; i++) songs.add(new Song("s" + i, i % 7)); // big setup: not recorded
+                }
+                @Test
+                public void mostPlayedFirst() {
+                    Song a = new Song("a", 5), b = new Song("b", 3);
+                    assertTrue(a.compareTo(b) < 0);
+                    assertEquals(2000, songs.size());
+                }
+                @Test
+                public void wrongOnPurpose() {
+                    int n = songs.size();
+                    assertEquals(5, n);
+                }
+            }""";
+
+    @Test
+    void aJUnit4TestRunsAndStartsAtTheTest() throws Exception {
+        var others = java.util.List.of(new Compiler.Source("music/Song.java", SONG));
+        String json = traceTest("music/SongTest.java", SONG_TEST, others, "music.SongTest", "mostPlayedFirst");
+        assertFalse(json.startsWith("COMPILE_ERROR"), json);
+        assertEquals("\"Test passed: mostPlayedFirst\\n\"", stdoutOf(json));
+        assertTrue(json.contains("\"method\":\"mostPlayedFirst\""), "starts in the test");
+        assertTrue(json.contains("\"method\":\"compareTo\""), "steps into the student's compareTo");
+        assertFalse(json.contains("\"method\":\"setUp\""), "setup isn't recorded");
+        assertFalse(json.contains("JavaLensTestRun") || json.contains("org.junit"), "runner and JUnit stand-in stay hidden");
+        assertTrue(json.contains("\"name\":\"songs\""), "fields set up by @Before are visible");
+    }
+
+    @Test
+    void aFailingTestShowsWhereItStopped() throws Exception {
+        var others = java.util.List.of(new Compiler.Source("music/Song.java", SONG));
+        String json = traceTest("music/SongTest.java", SONG_TEST, others, "music.SongTest", "wrongOnPurpose");
+        assertTrue(stdoutOf(json).startsWith("\"Test failed: wrongOnPurpose\\n  java.lang.AssertionError: expected:<5> but was:<2000>"), json);
+        Matcher m = Pattern.compile("\"exception\":\"java.lang.AssertionError: expected:<5> but was:<2000>\"(,\"caught\":true)?").matcher(json);
+        assertTrue(m.find(), "the failed assert is a step");
+        assertNull(m.group(1), "shown as where the test stops, not as caught");
+    }
+
+    @Test
+    void aJUnit5TestInAnotherFileOfTheProject() throws Exception {
+        String app = "package music; public class App { public static void main(String[] a) { } }";
+        String test = """
+                package music;
+                import org.junit.jupiter.api.*;
+                import static org.junit.jupiter.api.Assertions.*;
+                class SongTest {
+                    Song hit;
+                    @BeforeEach void setUp() { hit = new Song("hit", 9); }
+                    @Test void beatsAQuietSong() {
+                        assertTrue(hit.compareTo(new Song("quiet", 1)) < 0, "the hit comes first");
+                        assertEquals(0, hit.compareTo(hit));
+                        Integer zero = 0;
+                        assertEquals(zero, hit.compareTo(hit));
+                        assertThrows(NullPointerException.class, () -> hit.compareTo(null));
+                    }
+                }""";
+        var others = java.util.List.of(new Compiler.Source("music/Song.java", SONG), new Compiler.Source("music/SongTest.java", test));
+        String json = traceTest("music/App.java", app, others, "music.SongTest", "beatsAQuietSong");
+        assertFalse(json.startsWith("COMPILE_ERROR"), json);
+        assertEquals("\"Test passed: beatsAQuietSong\\n\"", stdoutOf(json));
+        assertTrue(json.contains("\"file\":\"music/SongTest.java\""), "steps say they're in the test file");
+    }
+
+    @Test
+    void aMissingTestSaysSo() throws Exception {
+        var others = java.util.List.of(new Compiler.Source("music/Song.java", SONG));
+        String json = traceTest("music/SongTest.java", SONG_TEST, others, "music.SongTest", "renamedTest");
+        assertTrue(json.contains("Can't find the test SongTest.renamedTest()"), json);
+        assertNull(Compiler.TestTarget.of("music.SongTest", "x(); System.exit(1"), "only plain names go into the runner");
     }
 
     @Test

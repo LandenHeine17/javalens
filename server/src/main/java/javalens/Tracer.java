@@ -191,9 +191,10 @@ public final class Tracer {
         InputStream err = proc.getErrorStream();
         EventRequestManager erm = vm.eventRequestManager();
 
-        // Wait until the student's main class is loaded, then break at the start of main().
+        // Wait until the class recording starts in is loaded, then break at the start of that method
+        // (main, or the test being run: the setup before it runs at full speed).
         ClassPrepareRequest cpr = erm.createClassPrepareRequest();
-        cpr.addClassFilter(compiled.mainClass());
+        cpr.addClassFilter(compiled.startClassOrMain());
         cpr.enable();
 
         long deadline = System.currentTimeMillis() + (countOnly ? COUNT_TIMEOUT_MS : TIMEOUT_MS);
@@ -219,8 +220,17 @@ public final class Tracer {
                     } else if (e instanceof ClassPrepareEvent cpe && tracing) {
                         if (watching && isUserCode(cpe.referenceType().name())) watch(cpe.referenceType());
                     } else if (e instanceof ClassPrepareEvent cpe) {
-                        for (Method m : cpe.referenceType().methodsByName("main")) {
-                            if (m.location() != null) erm.createBreakpointRequest(m.location()).enable();
+                        // in the class or, for an inherited test method, a superclass
+                        for (ReferenceType rt = cpe.referenceType(); rt != null;
+                             rt = rt instanceof ClassType ct ? ct.superclass() : null) {
+                            boolean found = false;
+                            for (Method m : rt.methodsByName(compiled.startMethodOrMain())) {
+                                if (m.location() != null && !m.isAbstract()) {
+                                    erm.createBreakpointRequest(m.location()).enable();
+                                    found = true;
+                                }
+                            }
+                            if (found) break;
                         }
                     } else if (e instanceof BreakpointEvent be && !tracing) {
                         tracing = true;
@@ -272,7 +282,16 @@ public final class Tracer {
                         }
                     } else if (e instanceof ExceptionEvent ee) {
                         Location caughtAt = ee.catchLocation(); // null: nothing catches it, the program stops
-                        boolean thrownByUser = isUserCode(ee.location().declaringType().name());
+                        String thrownIn = ee.location().declaringType().name();
+                        boolean thrownByUser = isUserCode(thrownIn);
+                        // A test: what the test throws (a failed assert too) is caught by the runner, but
+                        // for the student it's where the test stops.
+                        if (caughtAt != null && compiled.isTestRun()
+                                && caughtAt.declaringType().name().equals(compiled.mainClass())
+                                && (thrownByUser || thrownIn.startsWith("org.junit."))) {
+                            caughtAt = null;
+                            thrownByUser = true;
+                        }
                         boolean caughtByUser = caughtAt != null && isUserCode(caughtAt.declaringType().name());
                         if (caughtAt == null || thrownByUser || caughtByUser) {
                             snapshot(ee.thread(), "exception", null, ee.exception(), caughtAt, out, err);
@@ -288,16 +307,21 @@ public final class Tracer {
         } finally {
             if (!endReason.equals("finished")) {
                 try { vm.exit(1); } catch (Exception ignored) { }
+            } else {
+                // Output printed after the last step (a test's "Test passed" line): read it before
+                // destroyForcibly, which closes the pipes.
+                try {
+                    if (proc.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) {
+                        try { drainAll(out); } catch (IOException ignored) { }
+                        try { drainAll(err); } catch (IOException ignored) { }
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
             }
+            drainQuietly(out); drainQuietly(err);
             proc.destroyForcibly();
             LIVE.remove(proc);
-        }
-
-        // Collect whatever output is left.
-        drainQuietly(out); drainQuietly(err);
-        if (endReason.equals("finished")) {
-            try { drainAll(out); } catch (IOException ignored) { }
-            try { drainAll(err); } catch (IOException ignored) { }
         }
         appendOutput();
         if (pendingCR) stdout.append('\r'); // a lone \r at the very end was real output

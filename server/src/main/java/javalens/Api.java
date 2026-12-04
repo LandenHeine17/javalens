@@ -23,7 +23,8 @@ import java.util.zip.GZIPOutputStream;
  *                 optional, for a multi-file project (VS Code): "mainPath" and "fileCount" N plus
  *                 "file.0.path", "file.0.code" ... "file.N-1.code" (paths relative to the source root),
  *                 "classpath" (the project's jars, one absolute path per line) and "workDir" (the folder
- *                 the program runs in, so it finds its data files); both ignored in class mode
+ *                 the program runs in, so it finds its data files); both ignored in class mode;
+ *                 "runClass" + "runMethod": run that test method instead of main
  * POST /count     same body                -> {"count": number of lines executed}   (Big-O chart)
  * POST /complete, /hover, /signature  {"code", "line", "col"}  -> editor help
  * GET  /version                            -> {"version", "latest", "url"}          (update badge)
@@ -72,7 +73,8 @@ public final class Api {
             // where the server belongs to the teacher and the request comes from a student.
             List<Path> jars = room == null ? jars(req.get("classpath")) : List.of();
             Path workDir = room == null ? workDir(req.get("workDir")) : null;
-            compiled = Compiler.compile(req.getOrDefault("code", ""), req.get("mainPath"), otherFiles(req), jars, workDir);
+            Compiler.TestTarget test = Compiler.TestTarget.of(req.get("runClass"), req.get("runMethod"));
+            compiled = Compiler.compile(req.getOrDefault("code", ""), req.get("mainPath"), otherFiles(req), jars, workDir, test);
 
             String diags = diagnosticsJson(compiled);
             if (!compiled.ok()) {

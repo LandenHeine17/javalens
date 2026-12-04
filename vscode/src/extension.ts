@@ -27,7 +27,7 @@ interface Server {
 }
 let server: Server | null = null;
 let panel: vscode.WebviewPanel | null = null;
-let boundDoc: vscode.TextDocument | null = null; // the .java file whose main() the panel runs
+let boundDoc: vscode.TextDocument | null = null; // the .java file the panel runs (its main, or one of its tests)
 let sourceRoot: string | null = null; // the folder its package starts in, e.g. .../src
 let sourceRoots: string[] = []; // sourceRoot first, then the project's other ones, e.g. .../test
 let projectDir: string | null = null; // the folder the program runs in (holds data/, lib/, .classpath)
@@ -64,12 +64,12 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (panel && inProject(e.document.uri.fsPath)) scheduleSend();
     }),
-    // Switching to another file with a main() method visualizes that program instead.
-    // (Files without main, like a model class, are part of the current program: stay put.)
+    // Switching to another file with a main() method or tests visualizes that one instead.
+    // (Files without either, like a model class, are part of the current program: stay put.)
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       const doc = editor?.document;
       if (!panel || followingStep || !doc || doc.languageId !== 'java' || doc === boundDoc) return;
-      if (hasMain(doc.getText())) bind(doc);
+      if (runnable(doc.getText())) bind(doc);
     }),
     // New or deleted .java files change the project.
     (() => {
@@ -180,8 +180,9 @@ function bind(doc: vscode.TextDocument) {
   sendCode();
 }
 
-function hasMain(code: string): boolean {
-  return /\bvoid\s+main\s*\(/.test(code);
+/** A file the panel can run: it has a main() method or JUnit @Test methods (picked next to Run). */
+function runnable(code: string): boolean {
+  return /\bvoid\s+main\s*\(/.test(code) || /@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\b/.test(code);
 }
 
 /**

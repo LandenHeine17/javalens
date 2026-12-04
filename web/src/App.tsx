@@ -10,7 +10,7 @@ import Growth from './Growth';
 import Timeline from './Timeline';
 import Splitter from './Splitter';
 import {
-  AArrowDown, AArrowUp, ArrowDownUp, Binary, BookOpen, Bug, Check, ChevronDown, CircleAlert, CircleCheck, Hash, Keyboard, Layers,
+  AArrowDown, AArrowUp, ArrowDownUp, Binary, BookOpen, Bug, Check, ChevronDown, CircleAlert, CircleCheck, FlaskConical, Hash, Keyboard, Layers,
   LoaderCircle, Network, Moon, PanelLeftClose, PanelLeftOpen, Play, RectangleVertical, Share2, ChevronsDown, ChevronsUp, Sparkles, Sun, Terminal, TrendingUp, TriangleAlert,
 } from 'lucide-react';
 import { exceptionName, firstSeen, handlerKind, indexVariableNames, lineCounts, stepChanges, unwoundFrames } from './analysis';
@@ -18,6 +18,7 @@ import { defaultSample, samples } from './samples';
 import { decodeShare, encodeShare } from './share';
 import { gridIndexVars } from './grid';
 import { fetchRun } from './trace';
+import { findTests, hasMain, MAIN, pickTarget, targetFields, testKey, type RunTarget, type TestMethod } from './runTarget';
 import type { CodeClass, Diagnostic, EndReason, Project, RunResult, Step } from './types';
 
 const END_MESSAGES: Record<EndReason, string | null> = {
@@ -112,6 +113,7 @@ export default function App() {
   });
   const [stdin, setStdin] = useState('');
   const [project, setProject] = useState<Project | null>(null); // other files of the program (VS Code)
+  const [chosenTarget, setChosenTarget] = useState<RunTarget | null>(null); // main or a test, as picked next to Run
   const [showStdin, setShowStdin] = useState(false);
   const [live, setLive] = useState(true);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -138,6 +140,9 @@ export default function App() {
   // VS Code: the panel follows the active file, and each file keeps its own step and view tab.
   const positions = useRef(new Map<string, { step: number; tab: Tab }>());
   const fileId = useRef<string | null>(null);
+  const targets = useRef(new Map<string, RunTarget | null>()); // each file's pick next to Run
+  const chosenRef = useRef(chosenTarget); // for the message handler, which keeps the first render's state
+  chosenRef.current = chosenTarget;
   const pendingStep = useRef<number | null>(null); // where the next run of a newly shown file starts
   const here = useRef({ step: 0, tab: 'memory' as Tab });
   const mainRef = useRef<HTMLElement>(null);
@@ -220,14 +225,22 @@ export default function App() {
   const setIndex = setIndexRaw;
   const jumpTo = setIndexRaw;
 
-  const run = useCallback(async (source: string, input: string, proj: Project | null) => {
+  const tests = useMemo(() => findTests(code, project), [code, project]);
+  const target = useMemo(() => pickTarget(chosenTarget, code, tests), [chosenTarget, code, tests]);
+  const testGroups = useMemo(() => {
+    const byClass = new Map<string, TestMethod[]>();
+    for (const t of tests) byClass.set(t.cls, [...(byClass.get(t.cls) ?? []), t]);
+    return [...byClass];
+  }, [tests]);
+
+  const run = useCallback(async (source: string, input: string, proj: Project | null, tgt: RunTarget) => {
     if (!source.trim()) return; // nothing to run yet (VS Code mode before the file arrives)
     abortRef.current?.abort(); // cancel an older run that is still in flight
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setStatus({ kind: 'running', text: 'running…' });
     try {
-      const data: RunResult = await fetchRun({ code: source, stdin: input, ...projectFields(proj) }, ctrl.signal);
+      const data: RunResult = await fetchRun({ code: source, stdin: input, ...projectFields(proj), ...targetFields(tgt) }, ctrl.signal);
       if (data.ok) {
         setCodeSeg(data.code ?? []);
         setSteps(data.steps);
@@ -269,9 +282,9 @@ export default function App() {
   const liveDelay = appVersion?.classMode ? 1200 : 500;
   useEffect(() => {
     if (!live) return;
-    const t = setTimeout(() => run(code, stdin, project), liveDelay);
+    const t = setTimeout(() => run(code, stdin, project, target), liveDelay);
     return () => clearTimeout(t);
-  }, [code, stdin, project, live, run, liveDelay]);
+  }, [code, stdin, project, target, live, run, liveDelay]);
 
   const loadSample = (name: string) => {
     const s = samples.find((x) => x.name === name);
@@ -280,7 +293,8 @@ export default function App() {
     jumpTo(0);
     setPlaying(false);
     setProject(null);
-    if (!live) run(s.code, stdin, null);
+    setChosenTarget(null);
+    if (!live) run(s.code, stdin, null, MAIN);
   };
 
   // Click a line number: jump to the next time that line runs (wrapping around to the start).
@@ -307,6 +321,8 @@ export default function App() {
         if (msg.id && msg.id !== fileId.current) {
           // Another file: remember where this one was, and go back to where that one was (or its start).
           if (fileId.current) positions.current.set(fileId.current, { ...here.current });
+          if (fileId.current) targets.current.set(fileId.current, chosenRef.current);
+          setChosenTarget(targets.current.get(msg.id) ?? null);
           const saved = positions.current.get(msg.id);
           pendingStep.current = saved?.step ?? 0;
           if (saved) setTab(saved.tab);
@@ -382,9 +398,25 @@ export default function App() {
         )}
 
         <div className="group">
-          <button className="btn primary" onClick={() => run(code, stdin, project)} title="Run the program now">
+          <button className="btn primary" onClick={() => run(code, stdin, project, target)} title="Run the program now">
             <Play size={15} fill="currentColor" /> Run
           </button>
+          {tests.length > 0 && (
+            <label className="select-wrap" title="What to run: the program's main, or one test (the setup before it isn't shown)">
+              <FlaskConical size={15} />
+              <select value={target} onChange={(e) => setChosenTarget(e.target.value)} aria-label="What to run">
+                {hasMain(code) && <option value={MAIN}>main()</option>}
+                {testGroups.map(([cls, list]) => (
+                  <optgroup key={cls} label={cls.slice(cls.lastIndexOf('.') + 1)}>
+                    {list.map((t) => (
+                      <option key={testKey(t)} value={testKey(t)}>{t.method}()</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <ChevronDown size={14} className="select-caret" />
+            </label>
+          )}
           <label className="switch" title="Re-run automatically as you type">
             <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
             <span className="switch-track" aria-hidden>
@@ -516,7 +548,7 @@ export default function App() {
               compactTop && (
                 <div className="compact-extra">
                   {!live && (
-                    <button onClick={() => run(code, stdin, project)} title="Run the program now" aria-label="Run">
+                    <button onClick={() => run(code, stdin, project, target)} title="Run the program now" aria-label="Run">
                       <Play size={14} fill="currentColor" />
                     </button>
                   )}
@@ -595,7 +627,7 @@ export default function App() {
             {tab === 'algo' && <AlgoView steps={steps} index={index} code={code} project={project} stdin={stdin} samples={samples} />}
             {tab === 'space' && <AddressSpace steps={steps} step={step} prev={steps[index - 1]} index={index} layout={layout} />}
             {tab === 'tree' && <CallTree steps={steps} index={index} onPick={jumpTo} fontSize={fontSize} />}
-            {tab === 'growth' && <Growth code={code} stdin={stdin} extra={projectFields(project)} />}
+            {tab === 'growth' && <Growth code={code} stdin={stdin} extra={{ ...projectFields(project), ...targetFields(target) }} />}
           </div>
           {!showCode && showStdin && stdinPanel}
           {tab !== 'growth' && (
