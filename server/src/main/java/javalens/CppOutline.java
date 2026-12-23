@@ -92,6 +92,8 @@ final class CppOutline {
                 at = Math.max(end, at + 1);
                 if (nested.lookingAt() || plain.startsWith("template") && nested.reset().region(start, end).find() && !code.substring(start, nested.start()).contains("(")) {
                     find(code, start, end, file, name, inside);
+                    int after = closing(code, nested.end() - 1);
+                    if (after < end && !plain.startsWith("template")) fields(nested.group(2) + " " + code.substring(after, end), fields); // enum Kind { A, B } kind;
                     continue;
                 }
                 if (plain.isEmpty() || plain.matches("(?s)(using|typedef|friend|static_assert|class|struct|union)\\b.*")) continue;
@@ -134,15 +136,21 @@ final class CppOutline {
     }
 
     private static final Pattern METHOD = Pattern.compile(
-            "(?s)^(.*?)((?:\\boperator\\s*(?:\\(\\s*\\)|[^\\s(]+(?:\\s+\\w+)?))|~\\s*\\w+|\\b\\w+)\\s*\\((.*)$");
+            "(?s)((?:\\boperator\\s*(?:\\(\\s*\\)|[^\\s(]+(?:\\s+\\w+)?))|~\\s*\\w+|\\b\\w+)\\s*\\(");
 
     private static String method(String text, String cls, int line) {
         Matcher m = METHOD.matcher(text);
-        if (!m.matches() || m.group(1).contains("=") || m.group(1).contains("{") || m.group(3).stripLeading().startsWith("*")) return null;
-        String name = m.group(2).replaceAll("\\s+", "");
-        if (m.group(1).isBlank() && !name.equals(cls) && !name.startsWith("~") && !name.startsWith("operator")) return null; // a macro
-        int close = closing("(" + m.group(3), 0) - 1;
-        String inside = m.group(3).substring(0, Math.max(0, close - 1)), after = m.group(3).substring(Math.min(close, m.group(3).length()));
+        String before = null;
+        while (before == null || before.chars().filter(c -> c == '<').count() > before.chars().filter(c -> c == '>').count()) { // not the void( of function<void(int)>
+            if (!m.find()) return null;
+            before = text.substring(0, m.start());
+        }
+        String rest = text.substring(m.end());
+        if (before.contains("=") || before.contains("{") || rest.stripLeading().startsWith("*")) return null;
+        String name = m.group(1).replaceAll("\\s+", "");
+        if (before.isBlank() && !name.equals(cls) && !name.startsWith("~") && !name.startsWith("operator")) return null; // a macro
+        int close = closing("(" + rest, 0) - 1;
+        String inside = rest.substring(0, Math.max(0, close - 1)), after = rest.substring(Math.min(close, rest.length()));
         if (after.matches("(?s)\\s*=\\s*delete.*")) return null; // says there is none
         List<String> params = new ArrayList<>();
         for (String p : split(inside)) {
@@ -150,7 +158,7 @@ final class CppOutline {
             if (!param.isEmpty() && !param.equals("void")) params.add(Json.str(param));
         }
         return "{\"name\":" + Json.str(name) + ",\"params\":[" + String.join(",", params) + "],\"line\":" + line
-                + (m.group(1).matches("(?s).*\\bstatic\\b.*") ? ",\"static\":true" : "")
+                + (before.matches("(?s).*\\bstatic\\b.*") ? ",\"static\":true" : "")
                 + (after.matches("(?s)[^{;]*=\\s*0\\s*;?\\s*") ? ",\"abstract\":true" : "") + "}";
     }
 

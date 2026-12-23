@@ -143,6 +143,59 @@ class CppRunnerTest {
     }
 
     @Test
+    void pointersIntoRowsAndEndedCalls() throws Exception {
+        String dogs = run("#include <vector>\nstruct Dog {\n    int age;\n    int years() const {\n        return age;\n    }\n};\nint* bad() {\n    int local = 5;\n    int* p = &local;\n    return p;\n}\nint main() {\n"
+                + "    std::vector<Dog> v{{1}, {2}};\n    int sum = 0;\n    for (auto it = v.begin(); it != v.end(); ++it) {\n        sum += it->years();\n    }\n    int* p = bad();\n    return sum;\n}\n");
+        assertHas(dogs, "\"the end of v\"", "dangling (its call has ended)", "\"name\":\"this\",\"type\":\"Dog*\",\"v\":{\"k\":\"r\"");
+        assertFalse(dogs.contains("Dog[]") || dogs.contains("leaked") || dogs.contains("to ["), dogs);
+        String shared = run("#include <memory>\nint main() {\n    auto a = std::make_shared<int>(5);\n    std::weak_ptr<int> w = a;\n    a.reset();\n    return 0;\n}\n");
+        assertHas(shared, "\"name\":\"value\",\"type\":\"int\",\"v\":{\"k\":\"p\",\"v\":\"5\"}", "\"v\":\"expired\"");
+    }
+
+    @Test
+    void leakedMeansNothingHasIt() throws Exception {
+        String kept = run("#include <functional>\n#include <variant>\nstruct D { int v; };\nD* make() {\n    return new D{3};\n}\nint use(D* a, D* b) {\n    int sum = a->v + b->v;\n    delete a;\n    delete b;\n    return sum;\n}\nint main() {\n"
+                + "    D* raw = new D{77};\n    std::function<int()> f = [raw] { return raw->v; };\n    raw = nullptr;\n    std::variant<int, D*> held = new D{88};\n    int n = use(make(), make());\n    return n;\n}\n");
+        assertHas(kept, "\"end\":\"finished\"");
+        assertFalse(kept.contains("leaked"), kept);
+        assertHas(run("struct D { int v; };\nvoid lose() {\n    D* d = new D{9};\n    d->v++;\n}\nint main() {\n    lose();\n    int n = 1;\n    return n;\n}\n"), "\"place\":\"leaked\"");
+    }
+
+    @Test
+    void whatCallsReturn() throws Exception {
+        String json = run("#include <iostream>\n#include <optional>\nstruct Half {\n    int n, d;\n    Half(int a, int b) : n(a), d(b) {}\n    Half(const Half& o) : n(o.n), d(o.d) {}\n};\nstd::ostream& operator<<(std::ostream& os, const Half& h) {\n    return os << h.n;\n}\n"
+                + "Half twice(const Half& h) {\n    return Half(h.n * 2, h.d);\n}\nstd::optional<int> find(int x) {\n    if (x) return 7;\n    return std::nullopt;\n}\nint main() {\n    std::cout << twice(Half(21, 5));\n    find(1);\n    find(0);\n}\n");
+        assertHas(json, "\"stdout\":\"42\"", "\"v\":\"42\"", "\"ret\":{\"k\":\"p\",\"v\":\"7\"}", "\"ret\":{\"k\":\"p\",\"v\":\"nullopt\"}");
+        assertFalse(json.contains("invalid reference"), json);
+    }
+
+    @Test
+    void everyRoundOfAOneLineLoop() throws Exception {
+        String json = run("#include <iostream>\n#include <string>\nstruct A { int a = 1; };\nstruct B : virtual A { int b = 2; };\nint main() {\n    std::ios::sync_with_stdio(false);\n    int total = 0;\n    for (int i = 1; i < 5; i++) total += i;\n    std::string names[2] = {\"a\", \"b\"};\n    B both;\n    std::cout << total;\n    return 0;\n}\n");
+        assertHas(json, "\"name\":\"total\",\"type\":\"int\",\"v\":{\"k\":\"p\",\"v\":\"1\"}", "\"v\":\"3\"", "\"v\":\"6\"", "\"fields\":[{\"name\":\"a\"", "\"kind\":\"line\",\"line\":12,\"out\":2");
+        assertFalse(json.substring(json.indexOf("\"line\":12,")).contains("\"kind\":\"line\",\"line\":9"), json); // the strings being destroyed
+    }
+
+    @Test
+    void theRightFilesArePutTogether() throws Exception {
+        String main = "#include \"stack.h\"\n#include <iostream>\nint main() {\n    Stack s;\n    s.push(2);\n    std::cout << s;\n}\n";
+        String header = "#pragma once\n#include <ostream>\nstruct Stack {\n    int n = 0;\n    void push(int);\n};\nstd::ostream& operator<<(std::ostream&, const Stack&);\n";
+        String push = "#include \"stack.h\"\nvoid Stack::push(int x) {\n    n += x;\n}\n// int main() { is in main.cpp\n#ifdef TRY\nint main() {\n    return 1;\n}\n#endif\n";
+        assertHas(run(main, "mainPath", "main.cpp", "fileCount", "3", "file.0.path", "stack.h", "file.0.code", header, "file.1.path", "stack.cpp", "file.1.code", push,
+                "file.2.path", "printing.cpp", "file.2.code", "#include \"stack.h\"\nstd::ostream& operator<<(std::ostream& o, const Stack& s) {\n    return o << s.n;\n}\n"), "\"stdout\":\"2\"");
+    }
+
+    @Test
+    void nothingKeepsRunning() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
+        String code = "#include <iostream>\n#include <unistd.h>\nint main() {\n    if (fork() == 0) execlp(\"sleep\", \"sleep\", \"54.321\", nullptr);\n    usleep(200000);\n    std::cout << \"ok\";\n}\n";
+        assertHas(run(code), "\"stdout\":\"ok\"");
+        assertHas(CppRunner.run(request(code), java.util.List.of(), null, true), "\"end\":\"finished\"");
+        Thread.sleep(200);
+        assertFalse(ProcessHandle.allProcesses().anyMatch(p -> p.info().commandLine().orElse("").endsWith("sleep 54.321")));
+    }
+
+    @Test
     void theProgramRunsInItsFolderAndLeavesNothingThere(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("data.txt"), "from the file");
         String code = "#include <fstream>\n#include <iostream>\nint main() {\n    std::ifstream in(\"data.txt\");\n    std::string line;\n    std::getline(in, line);\n    std::cout << line;\n}\n";
@@ -155,6 +208,7 @@ class CppRunnerTest {
         String failed = run(sample("Testing"), "runClass", "MedianTest", "runMethod", "EvenLength");
         assertHas(failed, "Test failed: MedianTest.EvenLength", "\"method\":\"test MedianTest.EvenLength\"");
         assertHas(run(sample("Testing"), "runClass", "MedianTest", "runMethod", "OddLength"), "Test passed: MedianTest.OddLength");
+        assertHas(run("#include \"catch.hpp\"\nTEST_CASE(\"near\") {\n    REQUIRE(0.1 + 0.2 == Approx(0.3));\n}\n", "runMethod", "near"), "Test passed: near");
         assertHas(run("#include <catch2/catch_test_macros.hpp>\nTEST_CASE(\"adds # two\", \"[math]\") {\n    int s = 1 + 2;\n    REQUIRE(s == 3);\n}\n",
                 "runMethod", "adds # two"), "Test passed: adds # two");
         // a test file with a main of its own, next to the code it tests

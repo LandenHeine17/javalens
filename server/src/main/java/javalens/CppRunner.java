@@ -723,11 +723,12 @@ public final class CppRunner {
 
         void read(String said, String unit) {
             String[] from = null; // the program's line last mentioned on the way into the library
+            String lost = null; // a mistake whose line in the program isn't known: only worth showing if it's the only one
             String[] waiting = null; // a mistake inside the library, until the program's line behind it turns up
             for (String line : said.split("\r?\n")) {
                 Matcher m = MESSAGE.matcher(line);
                 if (m.matches()) {
-                    if (waiting != null) add(unit, "1", "1", waiting[1], waiting[0]);
+                    if (waiting != null) lost = waiting[1];
                     waiting = null;
                     String rel = build.relative(m.group(1)), severity = m.group(4).equals("warning") ? "warning" : "error";
                     if (rel != null) add(rel, m.group(2), m.group(3), m.group(5), severity);
@@ -746,7 +747,8 @@ public final class CppRunner {
                     from = null;
                 }
             }
-            if (waiting != null) add(unit, "1", "1", waiting[1], waiting[0]);
+            if (waiting != null) lost = waiting[1];
+            if (lost != null && !errors) add(unit, "1", "1", lost, "error");
         }
 
         private void add(String file, String line, String col, String message, String severity) {
