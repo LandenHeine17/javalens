@@ -1,4 +1,4 @@
-// Shapes of the JSON the Java server sends back (see server/src/Tracer.java).
+// Shapes of the JSON the server sends back (see Tracer.java, and pytrace.py for Python programs).
 
 export type Value =
   | { k: 'p'; v: string } // primitive (int, double, boolean, char...)
@@ -26,6 +26,8 @@ export interface Frame {
   file?: string; // source file, when it isn't the main file (multi-file projects in VS Code)
   locals: Local[];
   ret?: Value | null; // present on "return" steps for the top frame
+  yields?: boolean; // Python: this "return" is a generator pausing at a yield, not ending
+  resumed?: boolean; // Python: a generator carrying on after a yield
 }
 
 export type HeapObj =
@@ -50,6 +52,31 @@ export interface Step {
   catchFile?: string; // ...in this file, when it isn't the main file
   catchFrame?: number; // ...in this call; every call above it ends early (unwinds)
   hiddenFrames?: number;
+  dbs?: Database[]; // Python: the SQLite databases the program has open
+}
+
+export interface Database {
+  name: string; // its file, or "in memory"
+  tables: DbTable[];
+}
+
+export interface DbTable {
+  name: string;
+  cols: { name: string; type: string; pk?: boolean; ref?: string }[]; // ref: the "table.column" a foreign key points at
+  count: number;
+  rows: Value[][]; // the first 50
+}
+
+/** A class as written in the source (the Classes tab). */
+export interface ClassInfo {
+  cls: string;
+  kind: 'class' | 'abstract' | 'interface' | 'enum' | 'record';
+  bases: string[];
+  line: number;
+  file?: string; // when it isn't the main file
+  owner?: string; // Java: the class it's written inside
+  fields: { name: string; type?: string; static?: boolean }[];
+  methods: { name: string; params: string[]; line: number; static?: boolean; abstract?: boolean }[];
 }
 
 export interface Diagnostic {
@@ -67,6 +94,8 @@ export interface Project {
   files: { path: string; code: string }[];
   classpath?: string[]; // the project's jars (absolute paths)
   workDir?: string | null; // the folder the program runs in, so it finds its data files
+  root?: string | null; // Python: the real folder the paths are relative to
+  python?: string | null; // Python: the interpreter to use
 }
 
 /** A user class's methods and their bytecode size: the "Code" segment of the memory layout. */
@@ -78,7 +107,7 @@ export interface CodeClass {
 export type EndReason = 'finished' | 'timeout' | 'step_limit' | 'too_deep';
 
 export type RunResult =
-  | { ok: true; end: EndReason; maxSteps: number; stdout: string; steps: Step[]; code?: CodeClass[]; diagnostics: Diagnostic[]; ms: number }
+  | { ok: true; end: EndReason; maxSteps: number; stdout: string; steps: Step[]; code?: CodeClass[]; classes?: ClassInfo[]; diagnostics: Diagnostic[]; ms: number }
   | { ok: false; error: 'compile'; diagnostics: Diagnostic[] }
   | { ok: false; error: 'server'; message: string };
 

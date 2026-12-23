@@ -66,6 +66,11 @@ tasks.test {
     systemProperty("java.io.tmpdir", spacedTmp.get().asFile.absolutePath)
     // The sandbox tests (class mode) start many JVMs: only on request, ./gradlew test -PsandboxTests=true
     systemProperty("javalens.sandboxTests", providers.gradleProperty("sandboxTests").getOrElse("false"))
+    // Tests run one at a time, except in classes marked @Execution(CONCURRENT): at most three together,
+    // since each one starts another process.
+    systemProperty("junit.jupiter.execution.parallel.enabled", "true")
+    systemProperty("junit.jupiter.execution.parallel.config.strategy", "fixed")
+    systemProperty("junit.jupiter.execution.parallel.config.fixed.parallelism", "3")
     testLogging {
         events("failed")
         exceptionFormat = TestExceptionFormat.FULL

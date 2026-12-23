@@ -1,6 +1,8 @@
 // Things we work out from a trace (or the source code) on the browser side.
 import type { HeapObj, Step, Value } from './types';
 
+const isSelf = (name: string) => name === 'this' || name === 'self'; // Java's and Python's (as in lang.ts; tests import only types here)
+
 // ------------------------------------------------------------ call tree
 
 export interface CallNode {
@@ -29,7 +31,7 @@ export function buildCallTree(steps: Step[]): { nodes: Map<number, CallNode>; ro
           method: f.method,
           // On a call's first step only its parameters are in scope.
           args: f.locals
-            .filter((l) => l.name !== 'this' && !(f.method === 'main' && l.name === 'args'))
+            .filter((l) => !isSelf(l.name) && !(f.method === 'main' && l.name === 'args'))
             .map((l) => `${l.name}=${shortValue(l.v, step.heap)}`)
             .join(', '),
           parent,
@@ -51,7 +53,7 @@ export function buildCallTree(steps: Step[]): { nodes: Map<number, CallNode>; ro
       }
     }
     const top = step.stack[step.stack.length - 1];
-    if (step.kind === 'return' && top) {
+    if (step.kind === 'return' && top && !top.yields) {
       const node = nodes.get(top.id)!;
       if (node.returnStep === null) {
         node.returnStep = i;
@@ -76,6 +78,11 @@ export function shortValue(v: Value | null | undefined, heap: Record<string, Hea
       if (!o) return 'obj';
       if (o.kind === 'array' && o.items.length <= 6 && o.items.every((x) => x.k === 'p'))
         return `[${o.items.map((x) => (x as { v: string }).v).join(',')}]`;
+      // Python's lists and tuples (Java's collections have other type names)
+      if (o.kind === 'list' && (o.type === 'list' || o.type === 'tuple') && o.len <= 6 && o.items.every((x) => x.k !== 'r')) {
+        const text = o.items.map((x) => shortValue(x, heap)).join(',');
+        if (text.length <= 24) return o.type === 'list' ? `[${text}]` : `(${text})`;
+      }
       return o.type;
     }
   }
@@ -114,8 +121,8 @@ export function handlerKind(code: string, line: number): 'catch' | 'finally' {
   const lines = code.split('\n');
   for (let i = Math.min(line, lines.length) - 1; i >= 0 && i >= line - 30; i--) {
     const text = lines[i].replace(/\/\/.*$/, '').replace(/"(?:[^"\\]|\\.)*"/g, '""');
-    const m = text.match(/.*\b(catch|finally)\b/); // the last one on the line
-    if (m) return m[1] as 'catch' | 'finally';
+    const m = text.match(/.*\b(catch|finally)\b|^\s*except\b/); // the last one on the line (except: Python)
+    if (m) return m[1] === 'finally' ? 'finally' : 'catch';
   }
   return 'catch';
 }
@@ -142,6 +149,7 @@ const COMMON_INDEX_NAMES = ['i', 'j', 'k', 'lo', 'hi', 'low', 'high', 'mid', 'le
 export function indexVariableNames(code: string): Set<string> {
   const names = new Set(COMMON_INDEX_NAMES);
   for (const m of code.matchAll(/\[\s*([A-Za-z_]\w*)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/\bfor\s+([A-Za-z_]\w*)\s+in\s+range\b/g)) names.add(m[1]); // Python
   for (const m of code.matchAll(/for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=/g)) names.add(m[1]);
   return names;
 }
@@ -156,11 +164,11 @@ export interface Vary {
   substitute: (n: number) => string; // the whole program with the value replaced
 }
 
-/** Finds a line like `int n = 8; // @vary 1..20`. */
+/** Finds a line like `int n = 8; // @vary 1..20`, or in Python `n = 8  # @vary 1..20`. */
 export function parseVary(code: string): Vary | null {
   const lines = code.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(.*?\b(\w+)\s*=\s*)(-?\d+)(\s*;.*\/\/\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/);
+    const m = lines[i].match(/^(.*?\b(\w+)\s*(?::\s*\w+\s*)?=\s*)(-?\d+)(\s*(?:;.*\/\/|#)\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/);
     if (!m) continue;
     const [, before, name, , after, from, to] = m;
     return {
@@ -224,11 +232,11 @@ const MAX_CHANGES = 6;
 /** The name a step's code uses for a heap object: the nearest frame's variable that points at it. */
 function nameFor(step: Step, id: number): string | null {
   for (let i = step.stack.length - 1; i >= 0; i--) {
-    const l = step.stack[i].locals.find((x) => x.v.k === 'r' && x.v.id === id && x.name !== 'this');
+    const l = step.stack[i].locals.find((x) => x.v.k === 'r' && x.v.id === id && !isSelf(x.name));
     if (l) return l.name;
   }
-  const self = step.stack[step.stack.length - 1]?.locals.find((x) => x.name === 'this' && x.v.k === 'r' && x.v.id === id);
-  return self ? 'this' : null;
+  const self = step.stack[step.stack.length - 1]?.locals.find((x) => isSelf(x.name) && x.v.k === 'r' && x.v.id === id);
+  return self ? self.name : null;
 }
 
 const sameValue = (a: Value | undefined, b: Value | undefined) => JSON.stringify(a) === JSON.stringify(b);
@@ -254,13 +262,18 @@ export function stepChanges(prev: Step | undefined, step: Step | undefined, isNe
   const unwound = unwoundFrames(prev);
   for (const f of prev.stack) {
     if (nowFrames.has(f.id)) continue;
-    if (unwound.has(f.id)) out.push(`${f.method}() ended by ${exceptionName(prev.exception)}`);
+    if (f.yields) out.push(`${f.method}() yielded ${shortValue(f.ret, prev.heap)}`);
+    else if (unwound.has(f.id)) out.push(`${f.method}() ended by ${exceptionName(prev.exception)}`);
     else out.push(f.ret !== undefined && f.ret !== null ? `${f.method}() returned ${shortValue(f.ret, prev.heap)}` : `${f.method}() returned`);
   }
   for (const f of step.stack) {
     const before = prevFrames.get(f.id);
+    if (!before && f.resumed) {
+      out.push(`${f.method}() carries on after its yield`);
+      continue;
+    }
     if (!before) {
-      const args = f.locals.filter((l) => l.name !== 'this').map((l) => `${l.name}=${shortValue(l.v, step.heap)}`);
+      const args = f.locals.filter((l) => !isSelf(l.name)).map((l) => `${l.name}=${shortValue(l.v, step.heap)}`);
       out.push(`call ${f.method}(${args.join(', ')})`);
       continue;
     }

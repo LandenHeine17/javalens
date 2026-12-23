@@ -5,6 +5,7 @@ import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import type { Diagnostic, Step } from './types';
 import { registerJavaAssist } from './javaAssist';
 import { handlerKind } from './analysis';
+import type { Lang } from './lang';
 
 // Use the locally installed Monaco (works offline in a lecture hall) instead of a CDN copy.
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
@@ -89,9 +90,10 @@ interface Props {
   counts: Map<number, number> | null; // how many times each line ran so far (null = hidden)
   onLineClick: (line: number) => void; // click a line number -> jump to when that line runs next
   theme: 'dark' | 'light';
+  lang: Lang;
 }
 
-export default function Editor({ code, onChange, step, diagnostics, fontSize, counts, onLineClick, theme }: Props) {
+export default function Editor({ code, onChange, step, diagnostics, fontSize, counts, onLineClick, theme, lang }: Props) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const decorations = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const countDecorations = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
@@ -193,7 +195,7 @@ export default function Editor({ code, onChange, step, diagnostics, fontSize, co
 
   return (
     <MonacoEditor
-      language="java"
+      language={lang}
       theme={theme === 'light' ? 'javalens-light' : 'javalens'}
       value={code}
       onChange={(v) => onChange(v ?? '')}
@@ -212,8 +214,9 @@ export default function Editor({ code, onChange, step, diagnostics, fontSize, co
         cursorSmoothCaretAnimation: 'on',
         roundedSelection: true,
         fontLigatures: false, // students should see <= and != exactly as they type them
-        wordBasedSuggestions: 'off', // suggestions come from the Java compiler instead
-        suggest: { showWords: false },
+        // Java's suggestions come from the Java compiler; for Python, offer the words already in the file
+        wordBasedSuggestions: lang === 'python' ? 'currentDocument' : 'off',
+        suggest: { showWords: lang === 'python' },
         quickSuggestions: { other: true, comments: false, strings: false },
         padding: { top: 14, bottom: 14 },
       }}

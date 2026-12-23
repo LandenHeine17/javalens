@@ -8,7 +8,10 @@ import type { Step, Value } from './types';
  */
 export function gridRows(heap: Step['heap'], id: number): (number | null)[] | null {
   const o = heap[id];
-  if (!o || o.kind !== 'array' || !o.type.endsWith('[][]') || o.items.length === 0 || o.items.length < o.len) return null;
+  const python = o?.kind === 'list' && o.type === 'list'; // a list of lists (Java's ArrayList has another type name)
+  if (!o || !(python || (o.kind === 'array' && o.type.endsWith('[][]')))) return null;
+  if (o.kind !== 'array' && o.kind !== 'list') return null;
+  if (o.items.length === 0 || o.items.length < o.len) return null;
   const rows: (number | null)[] = [];
   for (const v of o.items) {
     if (v.k === 'null') {
@@ -17,7 +20,9 @@ export function gridRows(heap: Step['heap'], id: number): (number | null)[] | nu
     }
     if (v.k !== 'r') return null;
     const row = heap[v.id];
-    if (!row || row.kind !== 'array' || row.items.some((x) => x.k === 'r')) return null;
+    if ((row?.kind !== 'array' && row?.kind !== 'list') || row.kind !== o.kind || (python && (row.type !== 'list' || row.len === 0))) return null;
+    if (row.items.some((x) => x.k === 'r')) return null;
+    if (python && rows.includes(v.id)) return null; // [[0] * 3] * 2: the same row twice, which the arrows show better
     rows.push(v.id);
   }
   return rows.some((r) => r !== null) ? rows : null;
@@ -66,7 +71,7 @@ export function gridPointers(step: Step, gridId: number, vars: Map<string, GridV
 
   // Names the running method uses for this grid: its variables, and fields of `this`.
   const names = top.locals.filter((l) => l.v.k === 'r' && l.v.id === gridId).map((l) => l.name);
-  const self = top.locals.find((l) => l.name === 'this');
+  const self = top.locals.find((l) => l.name === 'this' || l.name === 'self');
   if (self?.v.k === 'r') {
     const o = step.heap[self.v.id];
     if (o?.kind === 'object') o.fields.forEach((f) => f.v.k === 'r' && f.v.id === gridId && names.push(f.name));

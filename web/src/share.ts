@@ -7,6 +7,7 @@ export interface Shared {
   stdin?: string;
   tab?: string;
   step?: number;
+  lang?: string; // 'python'; Java when absent
 }
 
 const PREFIX = '#s=';
@@ -45,6 +46,7 @@ export async function decodeShare(hash: string): Promise<Shared | null> {
       code: data.code,
       stdin: typeof data.stdin === 'string' ? data.stdin : undefined,
       tab: typeof data.tab === 'string' ? data.tab : undefined,
+      ...(data.lang === 'python' && { lang: 'python' }),
       step: Number.isInteger(data.step) && data.step >= 0 ? data.step : undefined,
     };
   } catch {

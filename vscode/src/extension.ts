@@ -3,6 +3,9 @@
 // "JavaLens: Visualize" starts the bundled JavaLens server (server/javalens.jar, run with the user's
 // JDK 25) and opens a panel beside the editor. The panel shows the JavaLens page in VS Code mode
 // (?host=vscode), inside an iframe. Messages flow:
+// Python programs work the same way; the server runs them with the user's Python, and the message also has
+// root (the real folder the paths are relative to) and python (the interpreter picked in the editor).
+//
 //   extension -> page   { type: 'code', code,         the main .java file, on open and on every edit,
 //                         mainPath, files,            plus the rest of its project (every .java file
 //                         classpath, workDir }        under its source roots, e.g. src/ and test/), so
@@ -32,11 +35,16 @@ let sourceRoot: string | null = null; // the folder its package starts in, e.g. 
 let sourceRoots: string[] = []; // sourceRoot first, then the project's other ones, e.g. .../test
 let projectDir: string | null = null; // the folder the program runs in (holds data/, lib/, .classpath)
 let jars: string[] = []; // the project's library jars
-let projectFiles: string[] | null = null; // cached list of the other .java files under sourceRoots
+let projectFiles: string[] | null = null; // cached list of the other source files under sourceRoots
+let python: string | null = null; // the interpreter for a Python program (null: the server finds one)
 let sendTimer: NodeJS.Timeout | undefined;
 let followingStep = false; // we're opening a file to show a step: don't treat it as the user switching files
 const MAX_FILES = 300;
+const MAX_DIRS = 1000;
 const SKIP_DIRS = new Set(['bin', 'out', 'build', 'target', 'node_modules', '.git', '.gradle', '.idea', '.vscode', '.metals']);
+const SKIP_DIRS_PYTHON = new Set(['venv', 'env', '__pycache__', 'site-packages']); // "env" can be a Java package
+const isPython = (file: string) => file.endsWith('.py');
+const supported = (doc: vscode.TextDocument | undefined) => doc?.languageId === 'java' || (doc?.languageId === 'python' && isPython(doc.fileName));
 let output: vscode.OutputChannel;
 let diagnostics: vscode.DiagnosticCollection;
 let lineDecoration: vscode.TextEditorDecorationType;
@@ -68,12 +76,16 @@ export function activate(context: vscode.ExtensionContext) {
     // (Files without either, like a model class, are part of the current program: stay put.)
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       const doc = editor?.document;
-      if (!panel || followingStep || !doc || doc.languageId !== 'java' || doc === boundDoc) return;
-      if (runnable(doc.getText())) bind(doc);
+      if (!panel || followingStep || !doc || !supported(doc) || doc === boundDoc) return;
+      if (runnable(doc.getText(), isPython(doc.fileName))) bind(doc);
     }),
-    // New or deleted .java files change the project.
+    // Another interpreter set for JavaLens.
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (panel && boundDoc && e.affectsConfiguration('javalens.pythonPath')) bind(boundDoc);
+    }),
+    // New or deleted source files change the project.
     (() => {
-      const watcher = vscode.workspace.createFileSystemWatcher('**/*.java', false, true, false);
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*.{java,py}', false, true, false);
       const changed = (uri: vscode.Uri) => {
         if (panel && rootOf(uri.fsPath)) {
           projectFiles = null;
@@ -97,9 +109,9 @@ export function deactivate() {
 
 async function visualize(context: vscode.ExtensionContext) {
   const editor = vscode.window.activeTextEditor;
-  const doc = editor?.document.languageId === 'java' ? editor.document : boundDoc;
+  const doc = supported(editor?.document) ? editor!.document : boundDoc;
   if (!doc) {
-    vscode.window.showInformationMessage('Open a .java file first, then run JavaLens: Visualize.');
+    vscode.window.showInformationMessage('Open a .java or .py file first, then run JavaLens: Visualize.');
     return;
   }
 
@@ -173,15 +185,29 @@ function bind(doc: vscode.TextDocument) {
     diagnostics.clear();
   }
   boundDoc = doc;
-  sourceRoot = findSourceRoot(doc);
-  findProject(doc, sourceRoot);
   projectFiles = null;
+  python = null;
+  if (isPython(doc.fileName)) {
+    findPythonProject(doc);
+    findPython(doc).then((found) => {
+      if (boundDoc !== doc || !found) return;
+      python = found;
+      sendCode();
+    });
+  } else {
+    sourceRoot = findSourceRoot(doc);
+    findProject(doc, sourceRoot);
+  }
   if (panel) panel.title = `JavaLens: ${path.basename(doc.fileName)}`;
   sendCode();
 }
 
+const PYTHON_TEXT = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g; // strings and comments
+
 /** A file the panel can run: it has a main() method or JUnit @Test methods (picked next to Run). */
-function runnable(code: string): boolean {
+function runnable(code: string, py: boolean): boolean {
+  // Python: something at the top level that does things (not just definitions and variables), or a test.
+  if (py) return /^(?:if\s+__name__|for\s|while\s|with\s|[A-Za-z_][\w.]*\s*\()|^\s*(?:async\s+)?def\s+test\w*\s*\(/m.test(code.replace(PYTHON_TEXT, '""'));
   return /\bvoid\s+main\s*\(/.test(code) || /@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\b/.test(code);
 }
 
@@ -207,7 +233,7 @@ const isDir = (p: string) => {
     return false;
   }
 };
-const inside = (file: string, dir: string) => file.startsWith(dir + path.sep);
+const inside = (file: string, dir: string) => file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 
 /**
  * The project around the main file: its folder (found by .classpath, pom.xml, lib/ ... a few levels
@@ -258,6 +284,54 @@ function findProject(doc: vscode.TextDocument, root: string) {
   }
 }
 
+const PYTHON_MARKERS = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'Pipfile', '.venv', 'venv', '.git'];
+
+/**
+ * A Python program's project: the nearest folder above it that looks like one (pyproject.toml, .venv,
+ * .git...), else its own folder (or the one above, for a file in src/ or tests/). It runs in the
+ * workspace folder, like the Python extension's Run button does.
+ */
+function findPythonProject(doc: vscode.TextDocument) {
+  const workspace = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath ?? null;
+  const own = path.dirname(doc.uri.fsPath);
+  let root: string | null = null;
+  for (let dir = own; workspace && (dir === workspace || inside(dir, workspace)); dir = path.dirname(dir)) {
+    if (PYTHON_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
+      root = dir;
+      break;
+    }
+    if (path.dirname(dir) === dir) break; // the workspace is a whole drive
+  }
+  root ??= workspace && own !== workspace && /^(src|tests?)$/.test(path.basename(own)) ? path.dirname(own) : own;
+  sourceRoot = root;
+  sourceRoots = [root];
+  projectDir = workspace ?? own;
+  jars = [];
+}
+
+/** The interpreter to run with: the setting, the one picked in the Python extension, or the project's own .venv. */
+async function findPython(doc: vscode.TextDocument): Promise<string | null> {
+  const set = vscode.workspace.getConfiguration('javalens').get<string>('pythonPath', '');
+  if (set) return set;
+  try {
+    const ext = vscode.extensions.getExtension('ms-python.python');
+    const api = ext && (ext.isActive ? ext.exports : await ext.activate());
+    const env = await api?.environments?.resolveEnvironment(api.environments.getActiveEnvironmentPath(doc.uri));
+    const exe = env?.executable?.uri?.fsPath;
+    if (exe) return exe;
+  } catch (e) {
+    output.appendLine('Could not ask the Python extension for its interpreter: ' + e);
+  }
+  const exe = process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python'];
+  for (const dir of [sourceRoot, projectDir]) {
+    for (const venv of ['.venv', 'venv']) {
+      const file = dir && path.join(dir, venv, ...exe);
+      if (file && fs.existsSync(file)) return file;
+    }
+  }
+  return null;
+}
+
 /** An Eclipse project's source folders and library jars, from its .classpath file (null if it has none). */
 function readEclipseClasspath(dir: string): { src: string[]; lib: string[] } | null {
   let xml: string;
@@ -285,14 +359,17 @@ function rootOf(file: string): string | null {
 const rel = (file: string) => path.relative(rootOf(file) ?? sourceRoot!, file).split(path.sep).join('/');
 
 function inProject(file: string): boolean {
-  return !!sourceRoot && file.endsWith('.java') && (file === boundDoc?.uri.fsPath || !!rootOf(file));
+  return !!sourceRoot && !!boundDoc && path.extname(file) === path.extname(boundDoc.fileName) && (file === boundDoc?.uri.fsPath || !!rootOf(file));
 }
 
-/** Every .java file under the source root (skipping build output), cached until files are added or removed. */
+/** Every source file (in the program's language) under the source root (skipping build output), cached until files are added or removed. */
 function listProjectFiles(): string[] {
   if (projectFiles) return projectFiles;
   const found: string[] = [];
+  const py = !!boundDoc && isPython(boundDoc.fileName);
+  let dirs = 0;
   const walk = (dir: string) => {
+    if (++dirs > MAX_DIRS) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -304,13 +381,13 @@ function listProjectFiles(): string[] {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         // Without a package, files in subfolders can't belong to the program: don't look there.
-        if (recursive && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) walk(full);
-      } else if (e.name.endsWith('.java')) {
+        if (recursive && !SKIP_DIRS.has(e.name) && !(py && SKIP_DIRS_PYTHON.has(e.name)) && !e.name.startsWith('.')) walk(full);
+      } else if (e.name.endsWith(py ? '.py' : '.java')) {
         found.push(full);
       }
     }
   };
-  const recursive = !!boundDoc && /^\s*package\s+[\w.]+\s*;/m.test(boundDoc.getText());
+  const recursive = py || !!boundDoc && /^\s*package\s+[\w.]+\s*;/m.test(boundDoc.getText());
   for (const root of sourceRoots) walk(root);
   projectFiles = found;
   return found;
@@ -342,7 +419,7 @@ function sendCode() {
     .map((f) => ({ path: rel(f), code: readSource(f) }))
     .filter((f): f is { path: string; code: string } => f.code !== null && !seen.has(f.path) && !!seen.add(f.path));
   // id tells the page which file this is, so it can keep each file's own step and view.
-  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath, files, classpath: jars, workDir: projectDir });
+  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath, files, classpath: jars, workDir: projectDir, root: isPython(main) ? sourceRoot : null, python });
 }
 
 function post(msg: unknown) {

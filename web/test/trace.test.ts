@@ -8,15 +8,18 @@ import { frame, int, intArray, local, step } from './fixtures.ts';
 // Real traces from the server (`POST /run` on samples/<name>.java). To refresh them, run the server
 // (./gradlew run) and save each response's {"delta":true,"steps":[...]}.
 const dir = new URL('./traces/', import.meta.url);
-const recorded = readdirSync(dir).map((f) => ({ name: f, raw: JSON.parse(readFileSync(new URL(f, dir), 'utf8')).steps as RawStep[] }));
+const recorded = [...readdirSync(dir), ...readdirSync(new URL('python/', dir)).map((f) => 'python/' + f)] // python/: from pytrace.py
+  .filter((f) => f.endsWith('.json'))
+  .map((f) => ({ name: f, raw: JSON.parse(readFileSync(new URL(f, dir), 'utf8')).steps as RawStep[] }));
 
 /** The server's delta encoding (Tracer.snapshot), redone in JS: expanding then re-encoding must give back the input. */
 function encode(steps: Step[]): RawStep[] {
   let frames = new Map<number, string>();
   let heap = new Map<string, string>();
   let statics = '';
+  let dbs = '';
   return steps.map((s) => {
-    const { stack, heap: h, statics: st, ...rest } = s;
+    const { stack, heap: h, statics: st, dbs: db, ...rest } = s;
     const raw: RawStep = { ...rest, stack: [], heap: {} };
     const nextFrames = new Map<number, string>();
     for (const f of stack) {
@@ -29,6 +32,10 @@ function encode(steps: Step[]): RawStep[] {
     if (st && staticsJson === statics) raw.staticsSame = 1;
     else if (st) raw.statics = st;
     statics = staticsJson;
+    const dbsJson = db ? JSON.stringify(db) : '';
+    if (db && dbsJson === dbs) raw.dbsSame = 1;
+    else if (db) raw.dbs = db;
+    dbs = dbsJson;
     const nextHeap = new Map(Object.entries(h).map(([id, o]) => [id, JSON.stringify(o)]));
     for (const [id, json] of nextHeap) if (heap.get(id) !== json) raw.heap[id] = h[id];
     const gone = [...heap.keys()].filter((id) => !nextHeap.has(id)).map(Number);
@@ -67,6 +74,7 @@ test('the recorded traces exercise every part of the encoding', () => {
   assert.ok(all.some((s) => s.gone?.length), 'objects that went away');
   assert.ok(all.some((s) => s.staticsSame), 'unchanged statics');
   assert.ok(all.some((s) => s.statics), 'changed statics');
+  assert.ok(all.some((s) => s.dbs) && all.some((s) => s.dbsSame), 'databases');
 });
 
 test('expandTrace shares unchanged parts and applies removals', () => {

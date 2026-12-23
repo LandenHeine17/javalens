@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Flag, Pause, Play, RotateCcw, Swords } from 'lucide-react';
+import { forAnalysis, langFields, type Lang } from './lang';
 import type { Project, Step } from './types';
 import { fetchRun } from './trace';
 import { indexVariableNames } from './analysis';
@@ -21,6 +22,7 @@ interface Props {
   project: Project | null;
   stdin: string;
   samples: { name: string; code: string }[];
+  lang: Lang;
 }
 
 const EXTRA_INDEX_NAMES = ['lo', 'hi', 'low', 'high', 'mid', 'start', 'end', 'first', 'last', 'l', 'r', 'i', 'j', 'k', 'min', 'p', 'pivotIndex', 'minIndex', 'maxIndex'];
@@ -32,7 +34,13 @@ function lineSource(code: string, project: Project | null) {
   return (step: Step) => ((step.file ? others.get(step.file) : main) ?? [])[step.line - 1] ?? '';
 }
 
-export default function AlgoView({ steps, index, code, project, stdin, samples }: Props) {
+export default function AlgoView({ steps, index, code: source, project: files, stdin, samples, lang }: Props) {
+  // The source as the analysis reads it (Python's comments and // differ from Java's).
+  const code = useMemo(() => forAnalysis(source, lang), [source, lang]);
+  const project = useMemo(
+    () => files && { ...files, files: files.files.map((f) => ({ path: f.path, code: forAnalysis(f.code, lang) })) },
+    [files, lang],
+  );
   const candidates = useMemo(() => candidateArrays(steps), [steps]);
   const [picked, setPicked] = useState<string | null>(null);
   const focus = picked && candidates.includes(picked) ? picked : candidates[0] ?? null;
@@ -84,7 +92,7 @@ export default function AlgoView({ steps, index, code, project, stdin, samples }
       </div>
 
       {racing ? (
-        <Race steps={steps} analysis={analysis} code={code} project={project} stdin={stdin} samples={samples} names={names} byArray={byArray} />
+        <Race lang={lang} steps={steps} analysis={analysis} code={source} project={project} stdin={stdin} samples={samples} names={names} byArray={byArray} />
       ) : (
         <>
           <Bars steps={steps} a={analysis} index={index} names={names} byArray={byArray} />
@@ -324,6 +332,7 @@ function Legend({ sorting }: { sorting: boolean }) {
 const SPEEDS = [4, 10, 25, 60]; // steps per second
 
 function Race(props: {
+  lang: Lang;
   steps: Step[];
   analysis: RunAnalysis;
   code: string;
@@ -333,12 +342,12 @@ function Race(props: {
   names: Set<string>;
   byArray: Map<string, Set<string>>;
 }) {
-  const { steps, analysis, code, stdin, samples, names, byArray } = props;
+  const { lang, steps, analysis, code, stdin, samples, names, byArray } = props;
   const choices = samples.filter((s) => /Sort|Search/.test(s.name) && withSameInput(code, s.code) !== null);
   // Default opponent: another algorithm of the same kind (a search against a search, a sort against a sort).
   const [other, setOther] = useState(() => {
-    const kind = /class\s+\w*Search/.test(code) ? 'Search' : 'Sort';
-    const others = choices.filter((s) => !code.includes(`class ${s.name}`));
+    const kind = /class\s+\w*Search|def\s+\w*(search|find)/i.test(code) ? 'Search' : 'Sort';
+    const others = choices.filter((s) => s.code !== code && !code.includes(`class ${s.name}`));
     return (others.find((s) => s.name.includes(kind)) ?? others[0] ?? choices[0])?.name ?? '';
   });
   const [b, setB] = useState<{ steps: Step[]; end: string; name: string } | null>(null);
@@ -350,6 +359,8 @@ function Race(props: {
   const sample = choices.find((s) => s.name === other);
   const bCode = sample ? withSameInput(code, sample.code) : null;
 
+  const bSource = useMemo(() => forAnalysis(bCode ?? '', lang), [bCode, lang]);
+
   // Run program B whenever the choice or A's input changes.
   useEffect(() => {
     if (!bCode) return;
@@ -357,21 +368,21 @@ function Race(props: {
     setError(null);
     setPlaying(false);
     setT(0);
-    fetchRun({ code: bCode, stdin }, ctrl.signal) // samples are single files
+    fetchRun({ code: bCode, stdin, ...langFields(lang) }, ctrl.signal) // samples are single files
       .then((data) => {
         if (data.ok) setB({ steps: data.steps, end: data.end, name: other });
         else setError(data.error === 'compile' ? `${other} didn't compile with this input.` : data.message);
       })
       .catch((e) => (e as Error).name !== 'AbortError' && setError('Could not run ' + other));
     return () => ctrl.abort();
-  }, [bCode, other, stdin]);
+  }, [bCode, other, stdin, lang]);
 
   const bFocus = useMemo(() => (b ? candidateArrays(b.steps)[0] ?? null : null), [b]);
   const bAnalysis = useMemo(
-    () => (b ? analyzeRun(b.steps, bFocus, (s) => (bCode ?? '').split('\n')[s.line - 1] ?? '') : null),
-    [b, bFocus, bCode],
+    () => (b ? analyzeRun(b.steps, bFocus, (s) => bSource.split('\n')[s.line - 1] ?? '') : null),
+    [b, bFocus, bSource],
   );
-  const bByArray = useMemo(() => indexVarsByArray([bCode ?? '']), [bCode]);
+  const bByArray = useMemo(() => indexVarsByArray([bSource]), [bSource]);
   const longest = Math.max(steps.length, b?.steps.length ?? 0);
   const finished = t >= longest - 1 && longest > 1;
 
@@ -390,7 +401,7 @@ function Race(props: {
   }, [playing, speed, longest]);
 
   if (!choices.length) {
-    return <div className="algo-empty">Race needs the program to start with an array literal, like <code>int[] arr = {'{5, 2, 9}'};</code></div>;
+    return <div className="algo-empty">Race needs the program to start with an array literal, like <code>{lang === 'python' ? 'nums = [5, 2, 9]' : 'int[] arr = {5, 2, 9};'}</code></div>;
   }
 
   const lane = (title: string, st: Step[], a: RunAnalysis, end: string, map: Map<string, Set<string>>) => {

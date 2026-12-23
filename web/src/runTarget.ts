@@ -5,19 +5,23 @@ export interface TestMethod {
   cls: string; // full class name, e.g. edu.unl.raikes.SongTest
   method: string;
   path: string | null; // the file it's in (relative to its source root), null for the main file
+  python?: string; // a Python test: its file ('' for the main file)
 }
 
-/** 'main', or a test as "cls#method". */
+type Lang = 'java' | 'python';
+
+/** 'main', or a test as "cls#method" (Python: "file.py|Class#method", with no class for a test function). */
 export type RunTarget = string;
 export const MAIN: RunTarget = 'main';
-export const testKey = (t: TestMethod): RunTarget => `${t.cls}#${t.method}`;
+export const testKey = (t: TestMethod): RunTarget => `${t.python !== undefined ? t.python + '|' : ''}${t.cls}#${t.method}`;
 
 /** Comments and string/char literals blanked out, so "class" or "@Test" inside them don't count. */
 function stripNoise(code: string): string {
   return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, (m) => m.replace(/[^\n]/g, ' '));
 }
 
-export function hasMain(code: string): boolean {
+export function hasMain(code: string, lang: Lang = 'java'): boolean {
+  if (lang === 'python') return hasPythonMain(code);
   return /\bvoid\s+main\s*\(/.test(stripNoise(code));
 }
 
@@ -38,17 +42,46 @@ export function testsIn(code: string, path: string | null): TestMethod[] {
   return out;
 }
 
+const blankPython = (code: string) =>
+  code.replace(/#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, (m) => m.replace(/[^\n]/g, ' '));
+
+/** Does this Python file do something when it's run, besides defining things or starting its tests? */
+function hasPythonMain(code: string): boolean {
+  const clean = blankPython(code).replace(/^if\s+__name__\b[^\n]*\n\s+(?:unittest|pytest)\.main\([^\n]*/m, '');
+  return /^(?!def\b|class\b|async\s+def\b|import\b|from\b|@|[)\]}])\S/m.test(clean);
+}
+
+/** unittest methods, and pytest's test functions and Test classes. */
+function pythonTestsIn(code: string, path: string | null): TestMethod[] {
+  const out: TestMethod[] = [];
+  let cls = '';
+  let inTests = true;
+  for (const line of blankPython(code).split('\n')) {
+    const c = /^class\s+(\w+)\s*(?:\(([^)]*)\))?/.exec(line);
+    if (c) {
+      cls = c[1];
+      inTests = /^Test|Tests?$/.test(cls) || /Test/.test(c[2] ?? '');
+      continue;
+    }
+    if (/^\S/.test(line)) (cls = ''), (inTests = true);
+    const m = /^(\s*)(?:async\s+)?def\s+(test\w*)\s*\(/.exec(line);
+    if (m && inTests && (cls ? m[1].length > 0 && m[1].length <= 4 : m[1] === '')) out.push({ cls, method: m[2], path, python: path ?? '' });
+  }
+  return out;
+}
+
 /** Every test of the program: the main file's first, then the other files' (by path). */
-export function findTests(code: string, project: Project | null): TestMethod[] {
-  const out = testsIn(code, null);
+export function findTests(code: string, project: Project | null, lang: Lang = 'java'): TestMethod[] {
+  const find = lang === 'python' ? pythonTestsIn : testsIn;
+  const out = find(code, null);
   const others = [...(project?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path));
-  for (const f of others) out.push(...testsIn(f.code, f.path));
+  for (const f of others) out.push(...find(f.code, f.path));
   return out;
 }
 
 /** The target to use: the saved one if it still exists, else main if there is one, else the first test. */
-export function pickTarget(saved: RunTarget | null, code: string, tests: TestMethod[]): RunTarget {
-  const main = hasMain(code);
+export function pickTarget(saved: RunTarget | null, code: string, tests: TestMethod[], lang: Lang = 'java'): RunTarget {
+  const main = hasMain(code, lang);
   if (saved === MAIN && main) return MAIN;
   if (saved && tests.some((t) => testKey(t) === saved)) return saved;
   if (main || tests.length === 0) return MAIN;
@@ -59,5 +92,10 @@ export function pickTarget(saved: RunTarget | null, code: string, tests: TestMet
 export function targetFields(target: RunTarget): Record<string, string> {
   const hash = target.indexOf('#');
   if (target === MAIN || hash < 0) return {};
+  const bar = target.indexOf('|');
+  if (bar >= 0) {
+    const file = target.slice(0, bar), cls = target.slice(bar + 1, hash);
+    return { ...(file && { runFile: file }), ...(cls && { runClass: cls }), runMethod: target.slice(hash + 1) };
+  }
   return { runClass: target.slice(0, hash), runMethod: target.slice(hash + 1) };
 }

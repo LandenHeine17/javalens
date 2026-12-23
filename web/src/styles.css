@@ -434,8 +434,8 @@ main > .splitter.rows::after { left: 0; right: 0; top: 5px; height: 2px; }
 .sparkline circle { fill: var(--accent); }
 
 /* ---------- tabs */
-.tabs { display: flex; gap: 4px; padding: 10px 14px 0; align-items: center; }
-.tab { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 12px; border-radius: 99px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px 0; align-items: center; }
+.tab { white-space: nowrap; background: transparent; border-color: transparent; color: var(--muted); padding: 6px 12px; border-radius: 99px; }
 .tab:hover { background: var(--surface-2); color: var(--text); border-color: transparent; }
 .tab.active { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
 .tab.active svg { color: var(--accent); }
@@ -1228,3 +1228,48 @@ table.grid { border-collapse: separate; border-spacing: 0; font-family: var(--mo
 .cmp-detail tbody th { color: var(--muted); font-weight: 400; }
 .cmp-detail tr.diff td { color: var(--prim); background: var(--changed); }
 .cmp-detail button { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------------------------------------------------------------- Logic, Classes and Tables tabs */
+.logic, .classes, .tables { padding: 14px 16px; }
+.logic code { font-family: var(--mono); color: var(--prim); }
+.lg-input {
+  flex: 1 1 220px; min-width: 0; padding: 6px 10px; font: 13px var(--mono); color: var(--text);
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px;
+}
+.lg-now { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 14px 0 4px; }
+.lg-note { margin: 8px 0 0; color: var(--warn); }
+.lg-scroll { overflow-x: auto; margin: 10px 0 14px; }
+.lg-table { border-collapse: collapse; font-family: var(--mono); font-size: calc(var(--fs) * 0.85); }
+.lg-table th, .lg-table td { padding: 5px 14px; text-align: center; border-bottom: 1px solid var(--border); }
+.lg-table th { font-weight: 500; max-width: 13em; vertical-align: bottom; }
+.logic, .cl-box { font-variant-ligatures: none; } /* show == and != exactly as they are typed */
+.lg-table .lg-part { color: var(--muted); }
+.lg-table .lg-result { border-left: 1px solid var(--border-strong); font-weight: 700; }
+.lg-table tr.current td { background: var(--accent-soft); }
+.lg-table tr.differs td { background: var(--warn-soft); }
+.lg-table td.skipped { opacity: 0.35; }
+.lg-t { color: var(--green); }
+.lg-f { color: var(--error-text); }
+.lg-compare { margin-bottom: 10px; }
+
+.cl-running { margin: 0 0 14px; }
+.cl-running b { color: var(--method); }
+.cl-forest { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.cl-children { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; margin-left: 18px; padding: 14px 0 0 18px; border-left: 2px solid var(--border-strong); }
+.cl-box { width: max-content; max-width: 100%; padding: 10px 14px; font: calc(var(--fs) * 0.8) / 1.6 var(--mono); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.cl-box.object { border-color: var(--accent-line); }
+.cl-head { display: flex; gap: 10px; align-items: baseline; }
+.cl-head > b { color: var(--green); font-size: 1.15em; }
+.cl-box ul { list-style: none; margin: 6px 0 0; padding: 6px 0 0; border-top: 1px solid var(--border); }
+.cl-box li.running { margin: 0 -8px; padding: 0 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); }
+.cl-holds { display: flex; flex-direction: column; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.cl-holds b { color: var(--green); }
+
+.db-tables { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin: 8px 0 18px; }
+.db-table { max-width: 100%; overflow-x: auto; }
+.db-table table { border-collapse: collapse; font-family: var(--mono); font-size: calc(var(--fs) * 0.8); }
+.db-table th, .db-table td { padding: 4px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+.db-table th { font-weight: 600; }
+.db-table th small { display: block; font-weight: 400; color: var(--muted); }
+.db-table th .badge { margin-left: 6px; }
+.db-table .changed { animation: flash 1.2s ease-out; background: var(--changed); }

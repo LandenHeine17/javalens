@@ -1,10 +1,10 @@
 # JavaLens
 
-A live Java environment for teaching. Type Java on the left. On the right you see the program run step by step: the call stack (recursion frames pushing and popping, with return values), objects on the heap with arrows for references, and the program's output.
+A live Java and Python environment for teaching. Type a program on the left. On the right you see the program run step by step: the call stack (recursion frames pushing and popping, with return values), objects on the heap with arrows for references, and the program's output.
 
 ## Install it
 
-Download the installer for your computer from the project's **Releases** page. Java is included, so there's nothing else to install.
+Download the installer for your computer from the project's **Releases** page. Java is included, so there's nothing else to install. Python programs run with the Python (3.8 or newer) on your computer.
 
 | OS | Installer | No-install version |
 |---|---|---|
@@ -12,7 +12,7 @@ Download the installer for your computer from the project's **Releases** page. J
 | macOS (Apple Silicon) | `.dmg` | `-macos-portable.zip` |
 | Linux | `.deb` (`.rpm` when built on Fedora) | `-linux-portable.tar.gz` |
 
-**VS Code, VSCodium, Cursor:** search for **JavaLens** in the Extensions view and install it; the editor keeps it up to date. It's on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=JavaLens.javalens) (VS Code) and [Open VSX](https://open-vsx.org/extension/JavaLens/javalens) (VSCodium, Cursor and other VS Code-based editors). You can also download `javalens-x.y.z.vsix` from the Releases page and use *Extensions: Install from VSIX...*, but then it won't update itself. Open a `.java` file and click the eye button in the editor's title bar: the visualizer opens beside your code, highlights the line being run, and re-runs as you type. Multi-file projects with packages work too (for example a class lab with `src/edu/.../Application.java` importing its model classes): the extension sends the whole project, and stepping into another file opens it like a debugger. Library jars in the project (in `lib/`, or listed in an Eclipse `.classpath`) are on the classpath, a `test/` folder next to `src/` is part of the project, and the program runs in the project's folder, so it finds data files like `data/games.csv`. Switching between programs (say BubbleSort and SelectionSort in two tabs) keeps each one's own step and view. The extension needs a JDK 25 installed (it looks at the `javalens.javaHome` setting, then `JAVA_HOME`, then the `java` on your PATH).
+**VS Code, VSCodium, Cursor:** search for **JavaLens** in the Extensions view and install it; the editor keeps it up to date. It's on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=JavaLens.javalens) (VS Code) and [Open VSX](https://open-vsx.org/extension/JavaLens/javalens) (VSCodium, Cursor and other VS Code-based editors). You can also download `javalens-x.y.z.vsix` from the Releases page and use *Extensions: Install from VSIX...*, but then it won't update itself. Open a `.java` or `.py` file and click the eye button in the editor's title bar: the visualizer opens beside your code, highlights the line being run, and re-runs as you type. Multi-file projects with packages work too (for example a class lab with `src/edu/.../Application.java` importing its model classes): the extension sends the whole project, and stepping into another file opens it like a debugger. Library jars in the project (in `lib/`, or listed in an Eclipse `.classpath`) are on the classpath, a `test/` folder next to `src/` is part of the project, and the program runs in the project's folder, so it finds data files like `data/games.csv`. Switching between programs (say BubbleSort and SelectionSort in two tabs) keeps each one's own step and view. The extension needs a JDK 25 installed, for Python programs too, since its server is written in Java (it looks at the `javalens.javaHome` setting, then `JAVA_HOME`, then the `java` on your PATH).
 
 When you launch it, JavaLens opens in your browser and shows a small window with **Open** and **Quit**. Closing that window quits JavaLens. Launching it a second time just reopens the browser.
 
@@ -63,7 +63,7 @@ Release builds check that repo's Releases page and show an **Update available** 
 | `web/test/` | Unit tests for the trace analysis behind the views |
 | `web/` | The page: React + Monaco editor, built with Vite |
 | `vscode/` | The VS Code extension: starts the server with the user's JDK and shows the page in a panel |
-| `samples/` | Lesson programs. They appear in the Examples menu and are also run by the tests. |
+| `samples/`, `samples/python/` | Lesson programs in Java and Python. They appear in the Examples menu and are also run by the tests. |
 
 ## Using it
 
@@ -79,9 +79,20 @@ Release builds check that repo's Releases page and show an **Update available** 
 - **A− / A+** change the size of the code and diagram text (the buttons and tabs follow your browser's or editor's zoom).
 - **Input** opens a text box for what the program reads through `Scanner`.
 - **Tests** (JUnit 4 or 5): when the program has `@Test` methods, a picker next to **Run** lists `main()` and every test. Pick one to watch just that test: its `@Before` setup runs first at full speed and isn't shown, so recording starts at the test's first line, and a failed assert stops on the line that failed. The output says *Test passed* or *Test failed*. JUnit itself isn't needed: JavaLens brings a small stand-in with the annotations and the common asserts (`assertEquals`, `assertTrue`, `assertNull`, `assertThrows`...). In VS Code, switching to a test file shows its tests.
-- **Examples** lists every `.java` file in `samples/`. To add a lesson, drop in a new file; the page reloads to pick it up.
+- **Examples** lists every `.java` file in `samples/`, or every `.py` file in `samples/python/`. To add a lesson, drop in a new file; the page reloads to pick it up.
 - **Click a line number** to jump to the next time that line runs.
 - **Share** copies a link that reopens the program, its input, the open tab and the current step. Everything is packed into the link itself (after the `#`), so nothing is uploaded. If the browser won't allow copying, the link appears selected next to the button, ready for Ctrl+C. The link opens wherever JavaLens runs at the same address, for example `http://127.0.0.1:7070/` on another computer with JavaLens open.
+
+### Python
+
+Pick **Python** next to Examples (in VS Code, just open a `.py` file). Python programs get the same step-by-step views, with a few differences:
+
+- **What runs:** your computer's own Python, 3.8 or newer. In VS Code that's the `javalens.pythonPath` setting, else the interpreter picked in the Python extension, else the project's `.venv`, else `python3` on your PATH, so packages you installed work. Outside VS Code, set `JAVALENS_PYTHON` to use a particular one.
+- **Memory** shows the program's own variables as `main program`, and class attributes in a `class Dog` box, since every object shares them. A list that is in two places has two arrows to it, which explains surprises like `[[0] * 3] * 2`. Try the **References** example.
+- **Generators** pause at each `yield` and carry on later: they leave the stack and come back as the same call.
+- **Tests:** `unittest` methods and pytest-style `test_` functions appear in the picker next to Run. pytest doesn't have to be installed: JavaLens brings a small stand-in with `raises`, `approx`, `fixture` and `mark`. A parametrized test runs with its first set of values.
+- **Projects:** in VS Code, imports between your files work, unsaved edits included, and the program runs in the workspace folder, like the Python extension's Run button.
+- **Not available:** the Memory map, Memory layout and Compare tabs (they show how Java works), class mode, and autocomplete from the language itself (the web page suggests words already in the file). Programs that open a window (tkinter, pygame) stop at the 3-second limit.
 
 ### Newer Java
 
@@ -101,7 +112,10 @@ Records, enums, sealed interfaces with pattern-matching `switch`, lambdas and st
 - **Sort & Search:** the array your program sorts or searches, drawn as bars. Cells being compared light up blue, writes and swaps amber (with an arrow for each swap), cells in their final place turn green, and cells outside the running call's range fade, so binary search visibly rules out half each time. Index variables (`i`, `j`, `mid`...) point at the cells they index, brackets show each recursive call's `lo..hi` range (merge sort and quick sort splitting the array), merge sort's `left`/`right` arrays appear underneath, and quick sort's `pivot` is a dashed line. Live counters show comparisons, swaps, writes and steps, with a small chart of the running totals (blue comparisons, amber writes). **Race** runs a second sample on the same input side by side; the one needing fewer steps finishes first. Samples: BubbleSort, SelectionSort, InsertionSort, MergeSort, QuickSort, LinearSearch, BinarySearch.
 - **Call tree:** every method call as a box, with its return value written in. The path to the running call is highlighted. Click a box to jump to that call. This is good for showing why naive `fib` is slow.
 - **Compare:** every call to your `compare(a, b)` (a class that `implements Comparator`) or `compareTo(o)` (`implements Comparable`) over the whole run, grouped by sort: which sort asked (`Collections.sort`, `list.sort`, or your own sort method) and from which line, how the calls came out (*a first*, *tie*, *b first*), and each call's two objects and result. Click a call to see both objects' fields side by side with the differences highlighted, and **Step through this call** to re-run with the step-by-step views starting at that call. It records without stepping line by line, so a sort of a few thousand objects fits (it stops after 8 seconds or 20,000 calls). Works with a test picked next to Run. Not available in class mode.
-- **Growth (Big-O):** add `// @vary 1..20` after the line that sets the size variable, for example `int n = 8; // @vary 1..20`. JavaLens re-runs the program for several values of `n` and counts the lines executed each time. It charts the results and names the best-fitting growth rate, from O(1) through O(2ⁿ).
+- **Classes:** your own classes, each under the one it extends, with its attributes, its methods, and which other classes its objects hold. As the program runs, the method being run is marked in the class it's written in, so you can see where an inherited or replaced method really comes from. Try the **Classes** example (Python).
+- **Logic:** the truth table of any condition in your program that uses *and*, *or* or *not*. While the program runs, the row it's on is marked, with the parts it never had to check. Type a second formula to see whether it means the same (`not (a and b)` and `not a or not b`), or type your own formula with `and or not xor -> <->`.
+- **Tables** (Python): the tables of a SQLite database the program has open (`sqlite3`), with the rows each step adds or changes, and what a rollback undoes. Try the **Database** example.
+- **Growth (Big-O):** add `// @vary 1..20` (`# @vary 1..20` in Python) after the line that sets the size variable, for example `int n = 8; // @vary 1..20`. JavaLens re-runs the program for several values of `n` and counts the lines executed each time. It charts the results and names the best-fitting growth rate, from O(1) through O(2ⁿ).
 
 ### Header buttons and layout
 
@@ -155,7 +169,9 @@ The tracer has these safety limits:
 | Maximum recursion depth | 150 calls |
 | Maximum output | 100k characters |
 
-The server listens only on `127.0.0.1` because it runs whatever code it is given.
+The server listens only on `127.0.0.1` because it runs whatever code it is given, and it refuses requests that other websites in your browser make to it.
+
+Python programs take a different path to the same recording: `PythonRunner.java` starts your Python with the script `server/src/main/resources/javalens/pytrace.py`, which runs the program under Python's own tracing hook and writes the trace in the same format. The time, step, depth and output limits are the same, and on Linux a program can use at most about 1 GB of memory.
 
 `POST /count` runs the program without snapshots and returns only the number of lines executed. The Growth chart uses it.
 

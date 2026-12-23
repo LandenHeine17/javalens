@@ -1,6 +1,7 @@
 package javalens;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.ByteArrayOutputStream;
@@ -25,6 +26,8 @@ import java.util.zip.GZIPOutputStream;
  *                 "classpath" (the project's jars, one absolute path per line) and "workDir" (the folder
  *                 the program runs in, so it finds its data files); both ignored in class mode;
  *                 "runClass" + "runMethod": run that test method instead of main;
+ *                 "lang":"python": a Python program (see PythonRunner; not in class mode), with "root" (the
+ *                 project's real folder), "python" (the interpreter to use) and "runFile" (the test's file);
  *                 "startAtCall" n: start recording at the n-th compare/compareTo call (not in class mode)
  * POST /count     same body                -> {"count": number of lines executed}   (Big-O chart)
  * POST /compare   same body                -> {"calls", "objects"}: every compare call (Compare tab; not in class mode)
@@ -58,8 +61,32 @@ public final class Api {
         if (room != null) server.createContext("/join/", room::join);
     }
 
-    private static void context(HttpServer server, String path, ClassRoom.Kind kind, com.sun.net.httpserver.HttpHandler h) {
-        server.createContext(path, room != null ? room.guard(kind, h) : h);
+    private static void context(HttpServer server, String path, ClassRoom.Kind kind, HttpHandler h) {
+        server.createContext(path, room != null ? room.guard(kind, h) : ownPageOnly(h));
+    }
+
+    /**
+     * This server runs whatever code it's sent, so other websites open in the same browser must not be
+     * able to send it any. Browsers say where a request comes from in Sec-Fetch-Site, and pages can't fake it.
+     * They leave it out for plain http addresses other than localhost, which is how a website could give its
+     * own name this computer's address: so without it, the request must be for localhost.
+     */
+    static HttpHandler ownPageOnly(HttpHandler h) {
+        return ex -> {
+            String site = ex.getRequestHeaders().getFirst("Sec-Fetch-Site"), origin = ex.getRequestHeaders().getFirst("Origin");
+            boolean ours = site != null ? site.equals("same-origin") || site.equals("none")
+                    : isLocal(ex.getRequestHeaders().getFirst("Host")) && (origin == null || isLocal(origin.replaceFirst("^https?://", "")));
+            if (!ours) {
+                sendJson(ex, 403, serverMessage("Requests from other websites aren't allowed."));
+                return;
+            }
+            h.handle(ex);
+        };
+    }
+
+    /** "localhost:7070", "127.0.0.1:7070"... */
+    private static boolean isLocal(String host) {
+        return host != null && host.matches("(?i)(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?");
     }
 
     private enum Mode { TRACE, COUNT, COMPARE }
@@ -70,7 +97,7 @@ public final class Api {
             return;
         }
         if (mode == Mode.COMPARE && room != null) { // runs outside the sandbox's tracer: never in class mode
-            sendJson(ex, 200, "{\"ok\":false,\"error\":\"server\",\"message\":\"The Compare tab isn't available in class mode.\"}");
+            sendJson(ex, 200, serverMessage("The Compare tab isn't available in class mode."));
             return;
         }
         Compiler.Result compiled = null;
@@ -78,6 +105,10 @@ public final class Api {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             Map<String, String> req = Json.parseFlatObject(body);
             long start = System.nanoTime();
+            if ("python".equals(req.get("lang"))) {
+                sendJson(ex, 200, python(req, mode, start));
+                return;
+            }
             // Jars and a run folder are the user's own files on this computer: never in class mode,
             // where the server belongs to the teacher and the request comes from a student.
             List<Path> jars = room == null ? jars(req.get("classpath")) : List.of();
@@ -100,15 +131,28 @@ public final class Api {
                         case TRACE -> startAtCall > 0 ? Tracer.runFromCompare(compiled, stdin, startAtCall) : Tracer.run(compiled, stdin);
                     };
             long totalMs = (System.nanoTime() - start) / 1_000_000;
-            // Splice diagnostics (warnings) and timing into the trace object.
-            sendJson(ex, 200, trace.substring(0, trace.length() - 1)
+            // Splice the classes, diagnostics (warnings) and timing into the trace object.
+            String classes = mode == Mode.TRACE ? ",\"classes\":" + ClassOutline.json(compiled, req.getOrDefault("code", ""), otherFiles(req)) : "";
+            sendJson(ex, 200, trace.substring(0, trace.length() - 1) + classes
                     + ",\"diagnostics\":" + diags + ",\"ms\":" + totalMs + "}");
         } catch (Exception e) {
             e.printStackTrace();
-            sendJson(ex, 500, "{\"ok\":false,\"error\":\"server\",\"message\":" + Json.str(String.valueOf(e)) + "}");
+            sendJson(ex, 500, serverMessage(String.valueOf(e)));
         } finally {
             if (compiled != null) Compiler.deleteQuietly(compiled.dir());
         }
+    }
+
+    private static String python(Map<String, String> req, Mode mode, long start) throws IOException, InterruptedException {
+        // The class-mode sandbox only knows how to run Java, and nothing of a student's may run outside it.
+        if (room != null) return serverMessage("Python programs aren't available in class mode yet.");
+        if (mode == Mode.COMPARE) return serverMessage("The Compare tab is for Java programs.");
+        String result = PythonRunner.run(req, workDir(req.get("workDir")), mode == Mode.COUNT);
+        return result.substring(0, result.length() - 1) + ",\"ms\":" + (System.nanoTime() - start) / 1_000_000 + "}";
+    }
+
+    static String serverMessage(String text) {
+        return "{\"ok\":false,\"error\":\"server\",\"message\":" + Json.str(text) + "}";
     }
 
     /** The project's other source files, sent as flat "file.N.path" / "file.N.code" fields. */

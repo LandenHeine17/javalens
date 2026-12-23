@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { bestFit, parseVary, samplePoints } from './analysis';
+import type { Lang } from './lang';
 import type { CountResult } from './types';
 
 /**
@@ -12,7 +13,7 @@ interface Point {
   end: string;
 }
 
-export default function Growth({ code, stdin, extra }: { code: string; stdin: string; extra?: Record<string, string> }) {
+export default function Growth({ code, stdin, lang, extra }: { code: string; stdin: string; lang: Lang; extra?: Record<string, string> }) {
   const vary = useMemo(() => parseVary(code), [code]);
   const [samples, setSamples] = useState(8);
   const [points, setPoints] = useState<Point[]>([]);
@@ -67,10 +68,10 @@ export default function Growth({ code, stdin, extra }: { code: string; stdin: st
       <div className="growth-help">
         <h3>Measure how a program grows</h3>
         <p>
-          Put <code>// @vary FROM..TO</code> after the variable that controls the input size. JavaLens re-runs the
+          Put <code>{lang === 'python' ? '#' : '//'} @vary FROM..TO</code> after the variable that controls the input size. JavaLens re-runs the
           program for several values, counts the lines that execute, and charts the result.
         </p>
-        <pre>{'int n = 8; // @vary 1..20'}</pre>
+        <pre>{lang === 'python' ? 'n = 8  # @vary 1..20' : 'int n = 8; // @vary 1..20'}</pre>
         <p className="muted">Try the BigO example in the Examples menu.</p>
       </div>
     );

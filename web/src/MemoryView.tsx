@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Frame, HeapObj, Step, Value } from './types';
+import type { Frame, HeapObj, StaticClass, Step, Value } from './types';
+import { isCode, isSelf } from './lang';
 import { unwoundFrames, valueHistory } from './analysis';
 import { cellText, gridPointers, gridRows, type GridVars } from './grid';
 
@@ -16,6 +17,7 @@ interface Props {
   indexNames: Set<string>; // variables used as array indexes in the code (i, j, mid...)
   steps?: Step[]; // the whole run and the current position: for a variable's value history on hover
   index?: number;
+  showStatics?: boolean; // draw each class's own attributes too (Python; Java has the Memory map for them)
   gridVars?: Map<string, GridVars>; // which variables index each 2D array's rows and columns (from the code)
 }
 
@@ -23,7 +25,7 @@ type Hover = (id: number | null) => void;
 const MAX_INDENT = 8; // deeper calls stop indenting so deep recursion doesn't run off the screen
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export default function MemoryView({ step, prev, indexNames, steps, index, gridVars }: Props) {
+export default function MemoryView({ step, prev, indexNames, steps, index, gridVars, showStatics }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [arrows, setArrows] = useState<{ d: string; to: number; key: string }[]>([]);
   const [hovered, setHovered] = useState<number | null>(null);
@@ -119,6 +121,7 @@ export default function MemoryView({ step, prev, indexNames, steps, index, gridV
 
       <div className="col heap-col">
         <div className="col-title">Heap (objects)</div>
+        {showStatics && step.statics?.map((c) => <ClassAttributes key={c.cls} c={c} before={prev?.statics?.find((x) => x.cls === c.cls)} ctx={ctx} />)}
         {heapGroups(step, hiddenArgs).map((g) => (
           <HeapGroup key={g.key} group={g} ctx={ctx} />
         ))}
@@ -263,7 +266,7 @@ function indexPointers(step: Step, names: Set<string>): Map<number, Map<number, 
   const top = step.stack[step.stack.length - 1];
   if (!top) return result;
   const arrays = top.locals.filter((l) => l.v.k === 'r').map((l) => (l.v as { id: number }).id);
-  const thisObj = top.locals.find((l) => l.name === 'this');
+  const thisObj = top.locals.find((l) => isSelf(l.name));
   if (thisObj?.v.k === 'r') {
     const o = step.heap[thisObj.v.id];
     if (o?.kind === 'object') o.fields.forEach((f) => f.v.k === 'r' && arrays.push(f.v.id));
@@ -301,7 +304,7 @@ function FrameCard(props: {
   const locals = frame.locals.filter((l) => !(l.v.k === 'r' && l.v.id === hiddenArgs));
   const returning = isTop && ctx.step.kind === 'return';
   const cls = ['frame', isTop ? 'top' : '', !prevFrame ? 'pushed' : '', returning ? 'returning' : '', exception ?? ''].join(' ');
-  const pill = exception === 'unwinding' ? (isTop ? 'throws' : 'unwinding') : exception === 'catching' ? 'catches it' : isTop ? (returning ? 'returning' : 'running') : null;
+  const pill = exception === 'unwinding' ? (isTop ? 'throws' : 'unwinding') : exception === 'catching' ? 'catches it' : isTop ? (returning ? (frame.yields ? 'pausing' : isCode(frame.method) ? 'finished' : 'returning') : 'running') : null;
   const pillTitle =
     exception === 'unwinding'
       ? 'The exception ends this call early: it never returns a value'
@@ -317,7 +320,7 @@ function FrameCard(props: {
           <div className="frame-head">
             <span className="method">
               {frame.method}
-              <span className="paren">()</span>
+              {!isCode(frame.method) && <span className="paren">()</span>}
             </span>
             {pill && (
               <span className={'pill ' + (exception ?? (returning ? 'returning' : 'running'))} title={pillTitle}>
@@ -357,7 +360,7 @@ function FrameCard(props: {
           })}
           {returning && frame.ret !== undefined && (
             <div className="ret">
-              returns {frame.ret ? <ValueView v={frame.ret} ctx={ctx} /> : <span className="void">void</span>}
+              {frame.yields ? 'yields' : 'returns'} {frame.ret ? <ValueView v={frame.ret} ctx={ctx} /> : <span className="void">void</span>}
             </div>
           )}
         </div>
@@ -399,6 +402,27 @@ function Sparkline({ points, name }: { points: { step: number; v: number }[]; na
 }
 
 // ------------------------------------------------------------ heap objects
+
+/** A class's own attributes: one value that every object of the class shares. */
+function ClassAttributes({ c, before, ctx }: { c: StaticClass; before?: StaticClass; ctx: Ctx }) {
+  return (
+    <div className="heap-obj">
+      <div className="obj-type">
+        class {c.cls} <span className="obj-meta">shared by all its objects</span>
+      </div>
+      {c.fields.map((f) => {
+        const was = before?.fields.find((x) => x.name === f.name);
+        return (
+          <div className={'local' + (was && !same(was.v, f.v) ? ' changed' : '')} key={f.name}>
+            <span className="var-type">{f.type}</span>
+            <span className="var-name">{f.name}</span>
+            <ValueView v={f.v} ctx={ctx} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function HeapGroup({ group, ctx }: { group: Group; ctx: Ctx }) {
   if (group.kind === 'box') return <HeapBox id={group.id} ctx={ctx} />;
@@ -453,7 +477,7 @@ function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downF
   const isNew = !prevObj;
   const box = 'heap-obj' + (ctx.hovered === id ? ' hot' : '') + (isNew ? ' pushed' : '') + (compact ? ' compact' : '');
 
-  const rows = obj.kind === 'array' ? gridRows(ctx.step.heap, id) : null;
+  const rows = gridRows(ctx.step.heap, id);
   if (rows) return <GridBox id={id} rows={rows} ctx={ctx} className={box} />;
 
   if (obj.kind === 'array' || obj.kind === 'list') {
@@ -591,7 +615,7 @@ function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downF
  */
 function GridBox({ id, rows, ctx, className }: { id: number; rows: (number | null)[]; ctx: Ctx; className: string }) {
   const { step, prev } = ctx;
-  const obj = step.heap[id] as Extract<HeapObj, { kind: 'array' }>;
+  const obj = step.heap[id] as Extract<HeapObj, { items: Value[] }>;
   const isNew = !prev?.heap[id];
   const lens = rows.map((r) => (r === null ? 0 : (step.heap[r] as { len: number }).len));
   const width = Math.max(...lens);
@@ -620,7 +644,7 @@ function GridBox({ id, rows, ctx, className }: { id: number; rows: (number | nul
         <tbody>
           {Array.from({ length: rowCount }, (_, r) => {
             const rid = rows[r];
-            const row = rid === null || rid === undefined ? undefined : (step.heap[rid] as Extract<HeapObj, { kind: 'array' }>);
+            const row = rid === null || rid === undefined ? undefined : (step.heap[rid] as Extract<HeapObj, { items: Value[] }>);
             const prevRow = rid === null || rid === undefined || isNew ? undefined : prev?.heap[rid];
             const prevItems = prevRow && 'items' in prevRow ? prevRow.items : undefined;
             const rowPtr = ptr.rows.get(r);

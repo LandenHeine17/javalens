@@ -8,19 +8,23 @@ import { buildLayout } from './memoryLayout';
 import CallTree from './CallTree';
 import Growth from './Growth';
 import CompareView from './CompareView';
+import LogicView from './LogicView';
+import ClassesView from './ClassesView';
+import TablesView from './TablesView';
 import Timeline from './Timeline';
 import Splitter from './Splitter';
 import {
-  AArrowDown, AArrowUp, ArrowDownUp, Binary, BookOpen, Bug, Check, ChevronDown, CircleAlert, CircleCheck, FlaskConical, Hash, Keyboard, Layers,
-  LoaderCircle, Network, Moon, PanelLeftClose, PanelLeftOpen, Play, RectangleVertical, Scale, Share2, ChevronsDown, ChevronsUp, Sparkles, Sun, Terminal, TrendingUp, TriangleAlert,
+  AArrowDown, AArrowUp, ArrowDownUp, Binary, Boxes, BookOpen, Bug, Check, ChevronDown, CircleAlert, CircleCheck, FlaskConical, Hash, Keyboard, Layers,
+  LoaderCircle, Network, Moon, PanelLeftClose, PanelLeftOpen, Play, RectangleVertical, Scale, Share2, ChevronsDown, ChevronsUp, Sparkles, Sun, Table2, Terminal, ToggleLeft, TrendingUp, TriangleAlert,
 } from 'lucide-react';
 import { exceptionName, firstSeen, handlerKind, indexVariableNames, lineCounts, stepChanges, unwoundFrames } from './analysis';
 import { defaultSample, samples } from './samples';
 import { decodeShare, encodeShare } from './share';
 import { gridIndexVars } from './grid';
+import { callText, forAnalysis, langFields, langOfPath, type Lang } from './lang';
 import { fetchRun } from './trace';
 import { findTests, hasMain, MAIN, pickTarget, targetFields, testKey, type RunTarget, type TestMethod } from './runTarget';
-import type { CodeClass, Diagnostic, EndReason, Project, RunResult, Step } from './types';
+import type { ClassInfo, CodeClass, Diagnostic, EndReason, Project, RunResult, Step } from './types';
 
 const END_MESSAGES: Record<EndReason, string | null> = {
   finished: null,
@@ -50,6 +54,8 @@ export function projectFields(project: Project | null): Record<string, string> {
   });
   if (project.classpath?.length) out.classpath = project.classpath.join('\n');
   if (project.workDir) out.workDir = project.workDir;
+  if (project.root) out.root = project.root;
+  if (project.python) out.python = project.python;
   return out;
 }
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
@@ -63,30 +69,36 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 /** Where an exception goes from here, in plain words (the banner under the tabs). */
 function exceptionPath(step: Step, code: string): string {
   const name = exceptionName(step.exception);
-  const ended = step.stack.filter((f) => unwoundFrames(step).has(f.id)).reverse().map((f) => f.method + '()');
+  const input = name === 'EOFError' ? ' The program asked for more input than there is: type it in the Input box.' : '';
+  const ended = step.stack.filter((f) => unwoundFrames(step).has(f.id)).reverse().map((f) => callText(f.method));
   const endsEarly = ended.length ? ` ${ended.join(', ')} ${ended.length === 1 ? 'ends' : 'end'} early, without returning.` : '';
-  if (!step.caught) return `Nothing catches this ${name}, so the program stops here.`;
-  if (step.catchLine === undefined) return `Library code catches it.`;
+  if (!step.caught) return `Nothing catches this ${name}, so the program stops here.${input}`;
+  if (step.catchLine === undefined) return name === 'StopIteration' ? 'The loop or library code asking for the next item catches it: there are no more.' : `Library code catches it.`;
   const where = `line ${step.catchLine}${step.catchFile ? ` of ${baseName(step.catchFile)}` : ''}`;
   const catcher = step.stack.find((f) => f.id === step.catchFrame)?.method;
-  const inMethod = catcher ? ` in ${catcher}()` : '';
+  const inMethod = catcher ? ` in ${callText(catcher)}` : '';
   if (!step.catchFile && handlerKind(code, step.catchLine) === 'finally')
     return `It jumps to the finally block at ${where}${inMethod}; after that block runs, the exception carries on.${endsEarly}`;
   return `Caught at ${where}${inMethod}.${endsEarly}`;
 }
 
 type Status = { kind: 'idle' | 'running' | 'ok' | 'compile' | 'error'; text: string };
-type Tab = 'memory' | 'map' | 'space' | 'algo' | 'tree' | 'growth' | 'compare';
+type Tab = 'memory' | 'map' | 'space' | 'algo' | 'tree' | 'classes' | 'logic' | 'tables' | 'growth' | 'compare';
 const TAB_LIST: [Tab, string, typeof Layers][] = [
   ['memory', 'Memory', Layers],
   ['map', 'Memory map', Binary],
   ['space', 'Memory layout', RectangleVertical],
   ['algo', 'Sort & Search', ArrowDownUp],
   ['tree', 'Call tree', Network],
+  ['classes', 'Classes', Boxes],
+  ['logic', 'Logic', ToggleLeft],
+  ['tables', 'Tables', Table2],
   ['growth', 'Growth', TrendingUp],
   ['compare', 'Compare', Scale],
 ];
-const TABS: Tab[] = ['memory', 'map', 'space', 'algo', 'tree', 'growth', 'compare'];
+const TABS: Tab[] = TAB_LIST.map(([t]) => t);
+/** Tabs that only make sense for one language: the two memory models are the JVM's, and Tables reads Python's sqlite3. */
+const ONLY: Partial<Record<Tab, Lang>> = { map: 'java', space: 'java', compare: 'java', tables: 'python' };
 /** Tabs that make their own runs instead of showing the trace's steps. */
 const OWN_RUN = new Set<Tab>(['growth', 'compare']);
 
@@ -106,15 +118,19 @@ function save(key: string, value: unknown) {
   }
 }
 
+/** Each language keeps its own program in the browser. */
+const codeKey = (lang: Lang) => (lang === 'python' ? 'javalens.code.python' : 'javalens.code');
+function savedCode(lang: Lang): string {
+  try {
+    return localStorage.getItem(codeKey(lang)) || defaultSample(lang).code;
+  } catch {
+    return defaultSample(lang).code;
+  }
+}
+
 export default function App() {
-  const [code, setCode] = useState(() => {
-    if (IN_VSCODE) return ''; // VS Code sends the file
-    try {
-      return localStorage.getItem('javalens.code') || defaultSample.code;
-    } catch {
-      return defaultSample.code;
-    }
-  });
+  const [lang, setLang] = useState<Lang>(() => (!IN_VSCODE && load<string>('lang', 'java') === 'python' ? 'python' : 'java'));
+  const [code, setCode] = useState(() => (IN_VSCODE ? '' : savedCode(lang))); // VS Code sends the file
   const [stdin, setStdin] = useState('');
   const [project, setProject] = useState<Project | null>(null); // other files of the program (VS Code)
   const [chosenTarget, setChosenTarget] = useState<RunTarget | null>(null); // main or a test, as picked next to Run
@@ -122,6 +138,7 @@ export default function App() {
   const [showStdin, setShowStdin] = useState(false);
   const [live, setLive] = useState(true);
   const [steps, setSteps] = useState<Step[]>([]);
+  const [classes, setClasses] = useState<ClassInfo[]>([]);
   const [codeSeg, setCodeSeg] = useState<CodeClass[]>([]);
   const [stdout, setStdout] = useState('');
   const [end, setEnd] = useState<EndReason>('finished');
@@ -131,7 +148,9 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(2);
   const [fontSize, setFontSize] = useState(() => load('fontSize', 16));
-  const [tab, setTab] = useState<Tab>(() => load('tab', 'memory'));
+  const [pickedTab, setTab] = useState<Tab>(() => load('tab', 'memory'));
+  const tabs = TAB_LIST.filter(([t]) => (ONLY[t] ?? lang) === lang);
+  const tab: Tab = tabs.some(([t]) => t === pickedTab) ? pickedTab : 'memory';
   const [showCounts, setShowCounts] = useState(() => load('counts', false));
   const [showCode, setShowCode] = useState(!IN_VSCODE);
   // Panel sizes, remembered: code vs visualizer (fraction of the width, or height when stacked),
@@ -169,6 +188,7 @@ export default function App() {
     const open = () =>
       decodeShare(location.hash).then((s) => {
         if (!s) return;
+        setLang(s.lang === 'python' ? 'python' : 'java');
         setCode(s.code);
         setStdin(s.stdin ?? '');
         if (s.stdin) setShowStdin(true);
@@ -183,7 +203,7 @@ export default function App() {
   }, []);
 
   const share = async () => {
-    const hash = await encodeShare({ code, stdin: stdin || undefined, tab, step: index || undefined });
+    const hash = await encodeShare({ code, stdin: stdin || undefined, tab, step: index || undefined, lang: lang === 'python' ? lang : undefined });
     const url = location.origin + location.pathname + location.search + hash;
     // The clipboard can be refused, or wait forever on a permission prompt: give it a moment, then
     // show the link ready to copy by hand.
@@ -207,8 +227,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // The class-mode sandbox runs only Java.
+  useEffect(() => {
+    if (appVersion?.classMode && lang === 'python') switchLang('java');
+  }, [appVersion, lang]);
+
   useEffect(() => save('fontSize', fontSize), [fontSize]);
-  useEffect(() => save('tab', tab), [tab]);
+  useEffect(() => save('tab', pickedTab), [pickedTab]);
+  useEffect(() => {
+    if (!IN_VSCODE) save('lang', lang);
+  }, [lang]);
   useEffect(() => save('counts', showCounts), [showCounts]);
   useEffect(() => save('codeSplit', codeSplit), [codeSplit]);
   useEffect(() => save('outputHeight', outputHeight), [outputHeight]);
@@ -230,25 +258,26 @@ export default function App() {
   const setIndex = setIndexRaw;
   const jumpTo = setIndexRaw;
 
-  const tests = useMemo(() => findTests(code, project), [code, project]);
-  const target = useMemo(() => pickTarget(chosenTarget, code, tests), [chosenTarget, code, tests]);
+  const tests = useMemo(() => findTests(code, project, lang), [code, project, lang]);
+  const target = useMemo(() => pickTarget(chosenTarget, code, tests, lang), [chosenTarget, code, tests, lang]);
   const testGroups = useMemo(() => {
     const byClass = new Map<string, TestMethod[]>();
     for (const t of tests) byClass.set(t.cls, [...(byClass.get(t.cls) ?? []), t]);
     return [...byClass];
   }, [tests]);
 
-  const run = useCallback(async (source: string, input: string, proj: Project | null, tgt: RunTarget, fromCall: number | null = null) => {
+  const run = useCallback(async (source: string, input: string, proj: Project | null, tgt: RunTarget, language: Lang, fromCall: number | null = null) => {
     if (!source.trim()) return; // nothing to run yet (VS Code mode before the file arrives)
     abortRef.current?.abort(); // cancel an older run that is still in flight
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setStatus({ kind: 'running', text: 'running…' });
     try {
-      const fields = { code: source, stdin: input, ...projectFields(proj), ...targetFields(tgt), ...(fromCall ? { startAtCall: String(fromCall) } : {}) };
+      const fields = { code: source, stdin: input, ...langFields(language), ...projectFields(proj), ...targetFields(tgt), ...(fromCall ? { startAtCall: String(fromCall) } : {}) };
       const data: RunResult = await fetchRun(fields, ctrl.signal);
       if (data.ok) {
         setCodeSeg(data.code ?? []);
+        setClasses(data.classes ?? []);
         setSteps(data.steps);
         setStdout(data.stdout);
         setEnd(data.end);
@@ -263,13 +292,13 @@ export default function App() {
         // Keep showing the last good trace; just mark the errors in the editor.
         setDiagnostics(data.diagnostics);
         const n = data.diagnostics.filter((d) => d.severity === 'error').length;
-        setStatus({ kind: 'compile', text: `${n} compile error${n === 1 ? '' : 's'}` });
+        setStatus({ kind: 'compile', text: `${n} ${language === 'python' ? 'syntax' : 'compile'} error${n === 1 ? '' : 's'}` });
       } else {
         setStatus({ kind: 'error', text: data.message });
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
-      setStatus({ kind: 'error', text: IN_VSCODE ? 'Cannot reach the JavaLens server. Close this panel and run JavaLens: Visualize again.' : 'Cannot reach the Java server. Is it running? (./gradlew run)' });
+      setStatus({ kind: 'error', text: IN_VSCODE ? 'Cannot reach the JavaLens server. Close this panel and run JavaLens: Visualize again.' : 'Cannot reach the server. Is it running? (./gradlew run)' });
     }
   }, []);
 
@@ -277,20 +306,20 @@ export default function App() {
   useEffect(() => {
     if (IN_VSCODE) return; // the file lives in VS Code
     try {
-      localStorage.setItem('javalens.code', code);
+      localStorage.setItem(codeKey(lang), code);
     } catch {
       /* storage unavailable: fine */
     }
-  }, [code]);
+  }, [code, lang]);
 
   // Live mode: re-run shortly after typing stops (a little later in class mode, where a whole class
   // shares the teacher's laptop).
   const liveDelay = appVersion?.classMode ? 1200 : 500;
   useEffect(() => {
     if (!live) return;
-    const t = setTimeout(() => run(code, stdin, project, target, startAtCall), liveDelay);
+    const t = setTimeout(() => run(code, stdin, project, target, lang, startAtCall), liveDelay);
     return () => clearTimeout(t);
-  }, [code, stdin, project, target, startAtCall, live, run, liveDelay]);
+  }, [code, stdin, project, target, lang, startAtCall, live, run, liveDelay]);
 
   // Compare tab: run again, starting the step-by-step views at that compare call.
   const stepThrough = (n: number) => {
@@ -298,7 +327,7 @@ export default function App() {
     pendingStep.current = 0;
     setPlaying(false);
     setTab('memory');
-    if (!live) run(code, stdin, project, target, n);
+    if (!live) run(code, stdin, project, target, lang, n);
   };
   const pickTargetFromMenu = (t: RunTarget) => {
     setChosenTarget(t);
@@ -306,15 +335,23 @@ export default function App() {
   };
 
   const loadSample = (name: string) => {
-    const s = samples.find((x) => x.name === name);
-    if (!s) return;
-    setCode(s.code);
+    const s = samples[lang].find((x) => x.name === name);
+    if (s) show(s.code, lang);
+  };
+  const switchLang = (to: Lang) => {
+    if (to !== lang) show(savedCode(to), to);
+  };
+  const show = (source: string, language: Lang) => {
+    setLang(language);
+    setSteps([]);
+    setDiagnostics([]);
+    setCode(source);
     jumpTo(0);
     setPlaying(false);
     setProject(null);
     setChosenTarget(null);
     setStartAtCall(null);
-    if (!live) run(s.code, stdin, null, MAIN);
+    if (!live) run(source, stdin, null, MAIN, language);
   };
 
   // Click a line number: jump to the next time that line runs (wrapping around to the start).
@@ -351,7 +388,12 @@ export default function App() {
           fileId.current = msg.id;
         }
         setCode(msg.code);
-        setProject(msg.mainPath ? { mainPath: msg.mainPath, files: msg.files ?? [], classpath: msg.classpath ?? [], workDir: msg.workDir ?? null } : null);
+        setLang(langOfPath(msg.mainPath));
+        setProject(
+          msg.mainPath
+            ? { mainPath: msg.mainPath, files: msg.files ?? [], classpath: msg.classpath ?? [], workDir: msg.workDir ?? null, root: msg.root ?? null, python: msg.python ?? null }
+            : null,
+        );
       }
       if (msg.type === 'theme' && (msg.theme === 'dark' || msg.theme === 'light')) setTheme(msg.theme);
     };
@@ -371,16 +413,18 @@ export default function App() {
   useEffect(() => {
     here.current = { step: index, tab };
   }, [index, tab]);
+  const analysisCode = useMemo(() => forAnalysis(code, lang), [code, lang]);
 
-  const indexNames = useMemo(() => indexVariableNames(code), [code]);
-  const gridVars = useMemo(() => gridIndexVars([code, ...(project?.files.map((f) => f.code) ?? [])].join('\n')), [code, project]);
-  const layout = useMemo(() => buildLayout(steps, codeSeg), [steps, codeSeg]);
+  const indexNames = useMemo(() => indexVariableNames(analysisCode), [analysisCode]);
+  const gridVars = useMemo(() => gridIndexVars([analysisCode, ...(project?.files.map((f) => forAnalysis(f.code, lang)) ?? [])].join('\n')), [analysisCode, project, lang]);
+  const layout = useMemo(() => buildLayout(lang === 'java' ? steps : [], codeSeg), [steps, codeSeg, lang]);
   const counts = useMemo(() => (showCounts ? lineCounts(steps, index) : null), [showCounts, steps, index]);
   const step = steps[index];
   const born = useMemo(() => firstSeen(steps), [steps]);
   const changes = useMemo(() => stepChanges(steps[index - 1], steps[index], (id) => born.get(id) === index), [steps, index, born]);
-  const output = step ? stdout.slice(0, step.out) : '';
   const atEnd = index === steps.length - 1;
+  // The last step also shows what comes after it: "Test passed", or an uncaught exception's message.
+  const output = !step ? '' : atEnd ? stdout : stdout.slice(0, step.out);
 
   const stdinPanel = (
     <div className="stdin">
@@ -403,6 +447,15 @@ export default function App() {
           Java<span>Lens</span>
         </div>
 
+        {!IN_VSCODE && !appVersion?.classMode && (
+          <label className="select-wrap" title="The language of the program">
+            <select value={lang} onChange={(e) => switchLang(e.target.value as Lang)} aria-label="Language">
+              <option value="java">Java</option>
+              <option value="python">Python</option>
+            </select>
+            <ChevronDown size={14} className="select-caret" />
+          </label>
+        )}
         {!IN_VSCODE && (
         <label className="select-wrap" title="Load an example program">
           <BookOpen size={15} />
@@ -410,7 +463,7 @@ export default function App() {
             <option value="" disabled>
               Examples
             </option>
-            {samples.map((s) => (
+            {samples[lang].map((s) => (
               <option key={s.name} value={s.name}>{s.name}</option>
             ))}
           </select>
@@ -419,16 +472,16 @@ export default function App() {
         )}
 
         <div className="group">
-          <button className="btn primary" onClick={() => run(code, stdin, project, target, startAtCall)} title="Run the program now">
+          <button className="btn primary" onClick={() => run(code, stdin, project, target, lang, startAtCall)} title="Run the program now">
             <Play size={15} fill="currentColor" /> Run
           </button>
           {tests.length > 0 && (
             <label className="select-wrap" title="What to run: the program's main, or one test (the setup before it isn't shown)">
               <FlaskConical size={15} />
               <select value={target} onChange={(e) => pickTargetFromMenu(e.target.value)} aria-label="What to run">
-                {hasMain(code) && <option value={MAIN}>main()</option>}
+                {hasMain(code, lang) && <option value={MAIN}>{lang === 'python' ? 'the program' : 'main()'}</option>}
                 {testGroups.map(([cls, list]) => (
-                  <optgroup key={cls} label={cls.slice(cls.lastIndexOf('.') + 1)}>
+                  <optgroup key={cls} label={cls ? cls.slice(cls.lastIndexOf('.') + 1) : 'Test functions'}>
                     {list.map((t) => (
                       <option key={testKey(t)} value={testKey(t)}>{t.method}()</option>
                     ))}
@@ -477,7 +530,7 @@ export default function App() {
         <div className="spacer" />
 
         <div className="segmented" role="group" aria-label="Tools">
-          <button onClick={() => setShowStdin(!showStdin)} className={showStdin ? 'on' : ''} title="Input for Scanner">
+          <button onClick={() => setShowStdin(!showStdin)} className={showStdin ? 'on' : ''} title="What the program reads as typed input">
             <Keyboard size={15} /> <span className="lbl">Input</span>
           </button>
           <button onClick={() => setShowCounts(!showCounts)} className={showCounts ? 'on' : ''} title="Show how many times each line has run">
@@ -541,6 +594,7 @@ export default function App() {
                 counts={counts}
                 onLineClick={jumpToLine}
                 theme={theme}
+                lang={lang}
               />
             </div>
             {showStdin && stdinPanel}
@@ -574,12 +628,12 @@ export default function App() {
               compactTop && (
                 <div className="compact-extra">
                   {!live && (
-                    <button onClick={() => run(code, stdin, project, target, startAtCall)} title="Run the program now" aria-label="Run">
+                    <button onClick={() => run(code, stdin, project, target, lang, startAtCall)} title="Run the program now" aria-label="Run">
                       <Play size={14} fill="currentColor" />
                     </button>
                   )}
                   <select value={tab} onChange={(e) => setTab(e.target.value as Tab)} aria-label="View" title="View">
-                    {TAB_LIST.map(([t, label]) => (
+                    {tabs.map(([t, label]) => (
                       <option key={t} value={t}>{label}</option>
                     ))}
                   </select>
@@ -599,7 +653,7 @@ export default function App() {
             <div className="changes" aria-live="polite" title="What the last step changed">
               <span className="changes-label">{index === 0 ? 'start' : 'changed'}</span>
               {index === 0 ? (
-                <span className="muted">{step.stack[step.stack.length - 1]?.method ?? 'main'}() is about to run</span>
+                <span className="muted">{callText(step.stack[step.stack.length - 1]?.method ?? 'main')} is about to run</span>
               ) : changes.length ? (
                 changes.map((c, i) => (
                   <span className="change" key={i}>
@@ -612,7 +666,7 @@ export default function App() {
             </div>
           )}
           <nav className={'tabs' + (compactTop ? ' hidden' : '')} role="tablist">
-            {TAB_LIST.map(([t, label, Icon]) => (
+            {tabs.map(([t, label, Icon]) => (
               <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'tab active' : 'tab'} onClick={() => setTab(t)}>
                 <Icon size={15} /> {label}
               </button>
@@ -648,12 +702,15 @@ export default function App() {
           )}
 
           <div className="view-scroll" ref={viewRef}>
-            {tab === 'memory' && <MemoryView step={step} prev={steps[index - 1]} indexNames={indexNames} steps={steps} index={index} gridVars={gridVars} />}
+            {tab === 'memory' && <MemoryView step={step} prev={steps[index - 1]} indexNames={indexNames} steps={steps} index={index} gridVars={gridVars} showStatics={lang === 'python'} />}
             {tab === 'map' && <MemoryMap step={step} prev={steps[index - 1]} layout={layout} />}
-            {tab === 'algo' && <AlgoView steps={steps} index={index} code={code} project={project} stdin={stdin} samples={samples} />}
+            {tab === 'algo' && <AlgoView steps={steps} index={index} code={code} project={project} stdin={stdin} samples={samples[lang]} lang={lang} />}
             {tab === 'space' && <AddressSpace steps={steps} step={step} prev={steps[index - 1]} index={index} layout={layout} />}
             {tab === 'tree' && <CallTree steps={steps} index={index} onPick={jumpTo} fontSize={fontSize} />}
-            {tab === 'growth' && <Growth code={code} stdin={stdin} extra={{ ...projectFields(project), ...targetFields(target) }} />}
+            {tab === 'classes' && <ClassesView java={lang === 'java'} classes={classes} steps={steps} index={index} />}
+            {tab === 'logic' && <LogicView code={code} project={project} lang={lang} steps={steps} index={index} />}
+            {tab === 'tables' && <TablesView step={step} prev={steps[index - 1]} />}
+            {tab === 'growth' && <Growth code={code} stdin={stdin} lang={lang} extra={{ ...langFields(lang), ...projectFields(project), ...targetFields(target) }} />}
             {tab === 'compare' && (
               <CompareView code={code} stdin={stdin} extra={{ ...projectFields(project), ...targetFields(target) }} onStepThrough={stepThrough} />
             )}

@@ -1,7 +1,7 @@
 {
   "name": "javalens",
   "displayName": "JavaLens",
-  "description": "See your Java program run step by step: the call stack, objects on the heap, memory addresses and Big-O growth, beside your code.",
+  "description": "See your Java or Python program run step by step: the call stack, objects in memory, recursion, classes, logic and Big-O growth, beside your code.",
   "version": "1.5.0",
   "publisher": "JavaLens",
   "license": "MIT",
@@ -20,6 +20,7 @@
   ],
   "keywords": [
     "java",
+    "python",
     "visualizer",
     "teaching",
     "memory",
@@ -40,14 +41,14 @@
       "editor/title": [
         {
           "command": "javalens.visualize",
-          "when": "resourceLangId == java",
+          "when": "resourceLangId == java || resourceLangId == python",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "javalens.visualize",
-          "when": "editorLangId == java"
+          "when": "editorLangId == java || editorLangId == python"
         }
       ]
     },
@@ -58,6 +59,12 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Folder of the **JDK 25** (or newer) JavaLens uses, e.g. `/usr/lib/jvm/java-25-openjdk`. Leave empty to use `JAVA_HOME` or the `java` on your PATH."
+        },
+        "javalens.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The Python (3.8 or newer) that runs Python programs: the full path of the program, e.g. `/usr/bin/python3`. Leave empty to use the one picked in the Python extension, the project's `.venv`, or the `python3` on your PATH."
         },
         "javalens.showCompileErrors": {
           "type": "boolean",

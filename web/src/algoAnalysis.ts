@@ -336,8 +336,13 @@ export function helperArrays(step: Step, focus: number | null): [string, number]
 /** The first array literal in a program, e.g. "{38, 27, 43}" of `int[] arr = {38, 27, 43};` */
 export const ARRAY_LITERAL = /(\b(?:int|long|double|float|short|byte|Integer|Double)\s*\[\]\s*\w+\s*=\s*(?:new\s+\w+\s*\[\]\s*)?)\{([^{}]*)\}/;
 
+/** The same in Python: `nums = [38, 27, 43]` at the start of a line. */
+const PYTHON_LITERAL = /^(\w+\s*=\s*)\[(\s*-?[\d.]+(?:\s*,\s*-?[\d.]+)+\s*,?\s*)\]/m;
+
 /** Program B with its first array literal replaced by program A's, so a race uses the same input. */
 export function withSameInput(a: string, b: string): string | null {
+  const la = PYTHON_LITERAL.exec(a);
+  if (la && !ARRAY_LITERAL.test(a)) return PYTHON_LITERAL.test(b) ? b.replace(PYTHON_LITERAL, (_, head: string) => `${head}[${la[2]}]`) : null;
   const ma = ARRAY_LITERAL.exec(a);
   if (!ma || !ARRAY_LITERAL.test(b)) return null;
   return b.replace(ARRAY_LITERAL, (_, head: string) => `${head}{${ma[2]}}`);

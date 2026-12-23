@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { buildCallTree, shortValue, type CallNode } from './analysis';
+import { isCode } from './lang';
 import type { Step } from './types';
 
 /**
@@ -56,7 +57,7 @@ export default function CallTree({ steps, index, onPick, fontSize }: Props) {
           if (!visible(node)) return null;
           const returned = node.returnStep !== null && node.returnStep <= index;
           const cls = node.id === topId ? 'current' : onStack.has(node.id) ? 'active' : node.threw && returned ? 'done threw' : 'done';
-          const label = `${node.method}(${node.args})`;
+          const label = isCode(node.method) ? node.method : `${node.method}(${node.args})`;
           return (
             <g
               key={node.id}
@@ -108,7 +109,7 @@ function layoutTree(nodes: Map<number, CallNode>, root: number | null, fontSize:
   let count = 0;
   for (const n of nodes.values()) {
     if (++count > MAX_NODES) break;
-    longest = Math.max(longest, `${n.method}(${n.args})`.length);
+    longest = Math.max(longest, (isCode(n.method) ? n.method : `${n.method}(${n.args})`).length);
   }
   const chars = Math.min(longest, 22);
   const w = Math.max(80, chars * charW + 18);
