@@ -52,6 +52,20 @@ class ApiTest {
         }
     }
 
+    @Test
+    void classModeRunsOnlyJava() throws Exception {
+        ClassRoom room = new ClassRoom("ABCDEF", 1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        Api.register(server, room);
+        try {
+            for (String lang : new String[]{"python", "cpp"}) {
+                assertTrue(Api.otherLanguage(lang, java.util.Map.of("code", ""), Api.Mode.TRACE, 0).contains("Only Java programs"), lang);
+            }
+        } finally {
+            Api.register(HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)); // back to normal for the other tests
+        }
+    }
+
     /** The status of a POST /run with these headers (HttpClient doesn't let you choose Host). */
     private static String status(int port, String headers) throws Exception {
         try (Socket socket = new Socket("127.0.0.1", port)) {

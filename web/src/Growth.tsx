@@ -57,7 +57,7 @@ export default function Growth({ code, stdin, lang, extra }: { code: string; std
       }
       ranFor.current = code;
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') setError('Cannot reach the Java server.');
+      if ((e as Error).name !== 'AbortError') setError('Cannot reach the JavaLens server.');
     } finally {
       setProgress(null);
     }

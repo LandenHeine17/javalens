@@ -401,7 +401,7 @@ function Race(props: {
   }, [playing, speed, longest]);
 
   if (!choices.length) {
-    return <div className="algo-empty">Race needs the program to start with an array literal, like <code>{lang === 'python' ? 'nums = [5, 2, 9]' : 'int[] arr = {5, 2, 9};'}</code></div>;
+    return <div className="algo-empty">Race needs the program to start with an array literal, like <code>{lang === 'python' ? 'nums = [5, 2, 9]' : lang === 'cpp' ? 'int nums[] = {5, 2, 9};' : 'int[] arr = {5, 2, 9};'}</code></div>;
   }
 
   const lane = (title: string, st: Step[], a: RunAnalysis, end: string, map: Map<string, Set<string>>) => {

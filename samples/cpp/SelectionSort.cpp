@@ -3,7 +3,7 @@
 
 int main() {
     int nums[] = {29, 10, 14, 37, 13};
-    int n = 5;
+    int n = std::size(nums);
     for (int i = 0; i < n - 1; i++) {
         int smallest = i;
         for (int j = i + 1; j < n; j++) {

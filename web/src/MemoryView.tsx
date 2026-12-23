@@ -17,7 +17,8 @@ interface Props {
   indexNames: Set<string>; // variables used as array indexes in the code (i, j, mid...)
   steps?: Step[]; // the whole run and the current position: for a variable's value history on hover
   index?: number;
-  showStatics?: boolean; // draw each class's own attributes too (Python; Java has the Memory map for them)
+  showStatics?: boolean; // draw each class's own attributes too (Python and C++; Java has the Memory map for them)
+  showPlaces?: boolean; // say where each object is: the heap, the stack... (C++; in Java and Python it's always the heap)
   gridVars?: Map<string, GridVars>; // which variables index each 2D array's rows and columns (from the code)
 }
 
@@ -25,7 +26,7 @@ type Hover = (id: number | null) => void;
 const MAX_INDENT = 8; // deeper calls stop indenting so deep recursion doesn't run off the screen
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export default function MemoryView({ step, prev, indexNames, steps, index, gridVars, showStatics }: Props) {
+export default function MemoryView({ step, prev, indexNames, steps, index, gridVars, showStatics, showPlaces }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [arrows, setArrows] = useState<{ d: string; to: number; key: string }[]>([]);
   const [hovered, setHovered] = useState<number | null>(null);
@@ -94,7 +95,7 @@ export default function MemoryView({ step, prev, indexNames, steps, index, gridV
   const prevFrames = new Map((prev?.stack ?? []).map((f) => [f.id, f]));
   const hiddenArgs = hiddenArgsId(step);
   const pointers = indexPointers(step, indexNames);
-  const ctx: Ctx = { step, prev, hovered, onHover: setHovered, pointers, steps, index, gridVars: gridVars ?? new Map() };
+  const ctx: Ctx = { step, prev, hovered, onHover: setHovered, pointers, steps, index, gridVars: gridVars ?? new Map(), showPlaces: !!showPlaces };
   const unwound = unwoundFrames(step); // on an exception step: the calls it ends early
 
   return (
@@ -120,7 +121,7 @@ export default function MemoryView({ step, prev, indexNames, steps, index, gridV
       </div>
 
       <div className="col heap-col">
-        <div className="col-title">Heap (objects)</div>
+        <div className="col-title">{showPlaces ? 'Objects' : 'Heap (objects)'}</div>
         {showStatics && step.statics?.map((c) => <ClassAttributes key={c.cls} c={c} before={prev?.statics?.find((x) => x.cls === c.cls)} ctx={ctx} />)}
         {heapGroups(step, hiddenArgs).map((g) => (
           <HeapGroup key={g.key} group={g} ctx={ctx} />
@@ -150,6 +151,7 @@ interface Ctx {
   steps?: Step[];
   index?: number;
   gridVars: Map<string, GridVars>;
+  showPlaces: boolean;
 }
 
 // ------------------------------------------------------------ grouping the heap
@@ -159,10 +161,13 @@ type Group =
   | { key: string; kind: 'chain'; ids: number[] }
   | { key: string; kind: 'tree'; id: number; selfFields: string[] };
 
+/** The class a field's type leads to: Node for Node, and for C++'s Node* and unique_ptr<Node>. */
+const linkedType = (type: string | undefined) => type?.replace(/^(?:unique|shared)_ptr<(.*)>$/, '$1').replace(/\s*\*$/, '');
+
 /** Fields of an object whose declared type is the object's own class (next, left, right...). */
 function selfFields(obj: HeapObj): string[] {
   if (obj.kind !== 'object') return [];
-  return obj.fields.filter((f) => f.type === obj.type).map((f) => f.name);
+  return obj.fields.filter((f) => linkedType(f.type) === obj.type).map((f) => f.name);
 }
 
 function heapGroups(step: Step, hiddenArgs: number | null): Group[] {
@@ -271,7 +276,7 @@ function indexPointers(step: Step, names: Set<string>): Map<number, Map<number, 
     const o = step.heap[thisObj.v.id];
     if (o?.kind === 'object') o.fields.forEach((f) => f.v.k === 'r' && arrays.push(f.v.id));
   }
-  const ints = top.locals.filter((l) => (l.type === 'int' || l.type === 'Integer') && names.has(l.name) && l.v.k === 'p');
+  const ints = top.locals.filter((l) => /^(int|Integer|unsigned.*|long( long)?|short)$/.test(l.type) && names.has(l.name) && l.v.k === 'p');
   for (const id of arrays) {
     const o = step.heap[id];
     if (!o || !(o.kind === 'array' || (o.kind === 'list' && (o.role ?? 'list') === 'list'))) continue;
@@ -281,6 +286,18 @@ function indexPointers(step: Step, names: Set<string>): Map<number, Map<number, 
       if (Number.isInteger(idx) && idx >= 0 && idx <= o.len) m.set(idx, [...(m.get(idx) ?? []), l.name]);
     }
     if (m.size) result.set(id, m);
+  }
+  // C++: a pointer or iterator into an array, "&nums[2]" or "the end of nums"
+  for (const l of top.locals) {
+    const at = l.v.k === 'p' ? /^&(\w+)\[(\d+)\]$|^the end of (\w+)$/.exec(l.v.v) : null;
+    const named = at && [...step.stack].reverse().flatMap((f) => f.locals).find((x) => x.name === (at[1] ?? at[3]) && x.v.k === 'r');
+    const id = named?.v.k === 'r' ? named.v.id : null;
+    const o = id === null ? undefined : step.heap[id];
+    if (id === null || !(o?.kind === 'array' || (o?.kind === 'list' && (o.role ?? 'list') === 'list'))) continue;
+    const m = result.get(id) ?? new Map<number, string[]>();
+    const idx = at![2] === undefined ? o.len : Number(at![2]);
+    m.set(idx, [...(m.get(idx) ?? []), l.name]);
+    result.set(id, m);
   }
   return result;
 }
@@ -408,7 +425,7 @@ function ClassAttributes({ c, before, ctx }: { c: StaticClass; before?: StaticCl
   return (
     <div className="heap-obj">
       <div className="obj-type">
-        class {c.cls} <span className="obj-meta">shared by all its objects</span>
+        {c.cls === 'global variables' ? c.cls : <>class {c.cls} <span className="obj-meta">shared by all its objects</span></>}
       </div>
       {c.fields.map((f) => {
         const was = before?.fields.find((x) => x.name === f.name);
@@ -469,6 +486,20 @@ function TreeNodeView({ id, selfFields, ctx, seen }: { id: number; selfFields: s
       )}
     </div>
   );
+}
+
+const PLACES = {
+  heap: ['heap', 'Made with new (or by a container): it stays until it is deleted'],
+  stack: ['stack', "A variable's own object: it's gone when its call ends"],
+  static: ['static', 'A global or static object: it stays until the program ends'],
+  leaked: ['leaked', 'Still on the heap, but no pointer leads to it any more, so nothing can delete it'],
+} as const;
+
+/** C++: where the object lives. */
+function PlaceTag({ obj, ctx }: { obj: HeapObj; ctx: Ctx }) {
+  if (!ctx.showPlaces) return null;
+  const [name, title] = PLACES[obj.place ?? 'heap'];
+  return <span className={'badge place ' + name} title={title}>{name}</span>;
 }
 
 function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downFields?: Set<string>; compact?: boolean }) {
@@ -546,7 +577,7 @@ function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downF
     return (
       <div className={box + (ptrs ? ' has-ptrs' : '')} data-obj={id}>
         <div className="obj-type">
-          {obj.type} <span className="obj-meta">{meta}</span>
+          {obj.type} <span className="obj-meta">{meta}</span> <PlaceTag obj={obj} ctx={ctx} />
         </div>
         {body}
       </div>
@@ -558,7 +589,7 @@ function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downF
     return (
       <div className={box} data-obj={id}>
         <div className="obj-type">
-          {obj.type} <span className="obj-meta">{obj.len} entr{obj.len === 1 ? 'y' : 'ies'}</span>
+          {obj.type} <span className="obj-meta">{obj.len} entr{obj.len === 1 ? 'y' : 'ies'}</span> <PlaceTag obj={obj} ctx={ctx} />
         </div>
         {obj.entries.length === 0 && <div className="no-locals">empty</div>}
         <div className="map-rows">
@@ -582,7 +613,7 @@ function HeapBox({ id, ctx, downFields, compact }: { id: number; ctx: Ctx; downF
     const prevFields = new Map(prevObj?.kind === 'object' ? prevObj.fields.map((f) => [f.name, f.v]) : []);
     return (
       <div className={box} data-obj={id}>
-        <div className="obj-type">{obj.type}</div>
+        <div className="obj-type">{obj.type} <PlaceTag obj={obj} ctx={ctx} /></div>
         <div className={compact ? 'fields-compact' : undefined}>
           {obj.fields.map((f) => (
             <div className={'local' + (!isNew && !same(prevFields.get(f.name), f.v) ? ' changed' : '')} key={f.name}>
@@ -627,7 +658,7 @@ function GridBox({ id, rows, ctx, className }: { id: number; rows: (number | nul
   return (
     <div className={className + ' grid-obj'} data-obj={id}>
       <div className="obj-type">
-        {obj.type} <span className="obj-meta">{rows.length} × {ragged ? `up to ${width}` : width}</span>
+        {obj.type} <span className="obj-meta">{rows.length} × {ragged ? `up to ${width}` : width}</span> <PlaceTag obj={obj} ctx={ctx} />
       </div>
       <table className="grid">
         <thead>
@@ -685,7 +716,7 @@ function GridBox({ id, rows, ctx, className }: { id: number; rows: (number | nul
 function ValueView({ v, ctx, compact, down }: { v: Value; ctx: Ctx; compact?: boolean; down?: boolean }) {
   switch (v.k) {
     case 'p':
-      return <span className="val prim">{v.v}</span>;
+      return <span className={'val ' + (v.v === 'nullptr' || v.v === 'nullopt' ? 'null' : /^dangling|^invalid/.test(v.v) ? 'dangling' : 'prim')}>{v.v}</span>;
     case 's':
       return <span className="val str">"{v.v}"</span>;
     case 'null':

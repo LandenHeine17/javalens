@@ -339,10 +339,15 @@ export const ARRAY_LITERAL = /(\b(?:int|long|double|float|short|byte|Integer|Dou
 /** The same in Python: `nums = [38, 27, 43]` at the start of a line. */
 const PYTHON_LITERAL = /^(\w+\s*=\s*)\[(\s*-?[\d.]+(?:\s*,\s*-?[\d.]+)+\s*,?\s*)\]/m;
 
+/** And in C++: `int nums[] = {38, 27, 43};` or `std::vector<int> nums = {38, 27, 43};`. */
+const CPP_LITERAL = /(\b(?:int|long|double|float|short)\s+\w+\s*\[)\s*\d*\s*(\]\s*=?\s*)\{([^{}]*)\}|(\b(?:std::)?(?:vector|deque)\s*<\s*(?:int|long|double|float|short)\s*>\s+\w+\s*=?\s*)()\{([^{}]*)\}/;
+
 /** Program B with its first array literal replaced by program A's, so a race uses the same input. */
 export function withSameInput(a: string, b: string): string | null {
   const la = PYTHON_LITERAL.exec(a);
   if (la && !ARRAY_LITERAL.test(a)) return PYTHON_LITERAL.test(b) ? b.replace(PYTHON_LITERAL, (_, head: string) => `${head}[${la[2]}]`) : null;
+  const ca = CPP_LITERAL.exec(a);
+  if (ca) return CPP_LITERAL.test(b) ? b.replace(CPP_LITERAL, (_, head, close, _old, vector) => `${head ?? vector}${close ?? ''}{${ca[3] ?? ca[6]}}`) : null;
   const ma = ARRAY_LITERAL.exec(a);
   if (!ma || !ARRAY_LITERAL.test(b)) return null;
   return b.replace(ARRAY_LITERAL, (_, head: string) => `${head}{${ma[2]}}`);

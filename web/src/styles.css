@@ -574,6 +574,10 @@ header.hidden, .tabs.hidden { display: none; }
 }
 .badge.final { color: var(--warn); background: var(--warn-soft); }
 .badge.static { color: var(--accent-text); background: var(--accent-soft); }
+/* C++: where an object lives */
+.badge.place { margin-left: 2px; color: var(--muted); background: var(--surface-3); }
+.badge.place.heap { color: var(--accent-text); background: var(--accent-soft); }
+.badge.place.leaked { color: var(--error-text); background: var(--error-soft); }
 .badge.pool { color: var(--green); background: var(--green-soft); }
 .var-name { color: var(--text); }
 .var-name::after { content: ' ='; color: var(--faint); }
@@ -591,6 +595,8 @@ header.hidden, .tabs.hidden { display: none; }
 .val { justify-self: start; }
 .val.prim { color: var(--prim); }
 .val.str { color: var(--str); }
+/* C++: a pointer to memory that's gone */
+.val.dangling { color: var(--error-text); font-style: italic; }
 .val.null { color: var(--faint); font-style: italic; }
 .val.ref {
   display: inline-flex;

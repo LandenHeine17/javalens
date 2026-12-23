@@ -20,7 +20,7 @@ void quickSort(int arr[], int lo, int hi) {
 
 int main() {
     int nums[] = {38, 27, 43, 3, 9, 82, 10, 19};
-    quickSort(nums, 0, 7);
+    quickSort(nums, 0, std::size(nums) - 1);
     for (int x : nums) {
         std::cout << x << " ";
     }

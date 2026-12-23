@@ -5,15 +5,15 @@ export interface TestMethod {
   cls: string; // full class name, e.g. edu.unl.raikes.SongTest
   method: string;
   path: string | null; // the file it's in (relative to its source root), null for the main file
-  python?: string; // a Python test: its file ('' for the main file)
+  file?: string; // a Python or C++ test: its file ('' for the main file)
 }
 
-type Lang = 'java' | 'python';
+type Lang = 'java' | 'python' | 'cpp';
 
-/** 'main', or a test as "cls#method" (Python: "file.py|Class#method", with no class for a test function). */
+/** 'main', or a test as "cls#method" (Python and C++: "file.py|Class#method", with no class for a test function). */
 export type RunTarget = string;
 export const MAIN: RunTarget = 'main';
-export const testKey = (t: TestMethod): RunTarget => `${t.python !== undefined ? t.python + '|' : ''}${t.cls}#${t.method}`;
+export const testKey = (t: TestMethod): RunTarget => `${t.file !== undefined ? t.file + '|' : ''}${t.cls}#${t.method}`;
 
 /** Comments and string/char literals blanked out, so "class" or "@Test" inside them don't count. */
 function stripNoise(code: string): string {
@@ -22,6 +22,7 @@ function stripNoise(code: string): string {
 
 export function hasMain(code: string, lang: Lang = 'java'): boolean {
   if (lang === 'python') return hasPythonMain(code);
+  if (lang === 'cpp') return /(?<!::\s*)\bmain\s*\([^;{]*\)\s*(?:\{|->|try\b)/.test(blankCpp(code));
   return /\bvoid\s+main\s*\(/.test(stripNoise(code));
 }
 
@@ -65,14 +66,33 @@ function pythonTestsIn(code: string, path: string | null): TestMethod[] {
     }
     if (/^\S/.test(line)) (cls = ''), (inTests = true);
     const m = /^(\s*)(?:async\s+)?def\s+(test\w*)\s*\(/.exec(line);
-    if (m && inTests && (cls ? m[1].length > 0 && m[1].length <= 4 : m[1] === '')) out.push({ cls, method: m[2], path, python: path ?? '' });
+    if (m && inTests && (cls ? m[1].length > 0 && m[1].length <= 4 : m[1] === '')) out.push({ cls, method: m[2], path, file: path ?? '' });
+  }
+  return out;
+}
+
+const blankCpp = (code: string) =>
+  code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|R"(\w*)\([\s\S]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])*'|^[ \t]*#(?:[^\n]*\\\n)*[^\n]*/gm, (m) => m.replace(/[^\n]/g, ' '));
+
+/** GoogleTest's TEST(Suite, Name) and TEST_F, and Catch2's and doctest's TEST_CASE("name"). */
+function cppTestsIn(code: string, path: string | null): TestMethod[] {
+  const out: TestMethod[] = [];
+  const clean = blankCpp(code);
+  for (const m of clean.matchAll(/^[ \t]*(?:(?:TEST|TEST_F)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)|(?:TEST_CASE|SCENARIO|TEST_CASE_METHOD|TEST_CASE_FIXTURE)\s*\()/gm)) {
+    if (m[1]) {
+      out.push({ cls: m[1], method: m[2], path, file: path ?? '' });
+      continue;
+    }
+    const name = /^(?:\s*\w+\s*,)?\s*"((?:\\.|[^"\\\n])*)"/.exec(code.slice(m.index! + m[0].length)); // the name was blanked out
+    const scenario = /SCENARIO/.test(m[0]) ? 'Scenario: ' : '';
+    if (name) out.push({ cls: '', method: scenario + name[1].replace(/\\(.)/g, '$1'), path, file: path ?? '' });
   }
   return out;
 }
 
 /** Every test of the program: the main file's first, then the other files' (by path). */
 export function findTests(code: string, project: Project | null, lang: Lang = 'java'): TestMethod[] {
-  const find = lang === 'python' ? pythonTestsIn : testsIn;
+  const find = lang === 'python' ? pythonTestsIn : lang === 'cpp' ? cppTestsIn : testsIn;
   const out = find(code, null);
   const others = [...(project?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path));
   for (const f of others) out.push(...find(f.code, f.path));
@@ -90,10 +110,10 @@ export function pickTarget(saved: RunTarget | null, code: string, tests: TestMet
 
 /** Request fields for the target (none for main). */
 export function targetFields(target: RunTarget): Record<string, string> {
-  const hash = target.indexOf('#');
-  if (target === MAIN || hash < 0) return {};
   const bar = target.indexOf('|');
-  if (bar >= 0) {
+  const hash = target.indexOf('#', bar + 1);
+  if (target === MAIN || hash < 0) return {};
+  if (bar >= 0 && bar < hash) {
     const file = target.slice(0, bar), cls = target.slice(bar + 1, hash);
     return { ...(file && { runFile: file }), ...(cls && { runClass: cls }), runMethod: target.slice(hash + 1) };
   }

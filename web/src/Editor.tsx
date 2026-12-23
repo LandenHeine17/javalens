@@ -214,9 +214,9 @@ export default function Editor({ code, onChange, step, diagnostics, fontSize, co
         cursorSmoothCaretAnimation: 'on',
         roundedSelection: true,
         fontLigatures: false, // students should see <= and != exactly as they type them
-        // Java's suggestions come from the Java compiler; for Python, offer the words already in the file
-        wordBasedSuggestions: lang === 'python' ? 'currentDocument' : 'off',
-        suggest: { showWords: lang === 'python' },
+        // Java's suggestions come from the Java compiler; for the others, offer the words already in the file
+        wordBasedSuggestions: lang !== 'java' ? 'currentDocument' : 'off',
+        suggest: { showWords: lang !== 'java' },
         quickSuggestions: { other: true, comments: false, strings: false },
         padding: { top: 14, bottom: 14 },
       }}

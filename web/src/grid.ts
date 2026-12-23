@@ -9,12 +9,13 @@ import type { Step, Value } from './types';
 export function gridRows(heap: Step['heap'], id: number): (number | null)[] | null {
   const o = heap[id];
   const python = o?.kind === 'list' && o.type === 'list'; // a list of lists (Java's ArrayList has another type name)
-  if (!o || !(python || (o.kind === 'array' && o.type.endsWith('[][]')))) return null;
+  const cpp = o?.kind === 'list' && /^(vector|array|deque)<(vector|array|deque)</.test(o.type); // vector<vector<int>>
+  if (!o || !(python || cpp || (o.kind === 'array' && o.type.endsWith('[][]')))) return null;
   if (o.kind !== 'array' && o.kind !== 'list') return null;
   if (o.items.length === 0 || o.items.length < o.len) return null;
   const rows: (number | null)[] = [];
   for (const v of o.items) {
-    if (v.k === 'null') {
+    if (v.k === 'null' || (v.k === 'p' && v.v === 'nullptr')) {
       rows.push(null);
       continue;
     }

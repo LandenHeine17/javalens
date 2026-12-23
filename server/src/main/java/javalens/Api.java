@@ -90,7 +90,7 @@ public final class Api {
         return host != null && host.matches("(?i)(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?");
     }
 
-    private enum Mode { TRACE, COUNT, COMPARE }
+    enum Mode { TRACE, COUNT, COMPARE }
 
     private static void handleRun(HttpExchange ex, Mode mode) throws IOException {
         if (!ex.getRequestMethod().equals("POST")) {
@@ -145,7 +145,7 @@ public final class Api {
         }
     }
 
-    private static String otherLanguage(String lang, Map<String, String> req, Mode mode, long start) throws IOException, InterruptedException {
+    static String otherLanguage(String lang, Map<String, String> req, Mode mode, long start) throws IOException, InterruptedException {
         // The class-mode sandbox only knows how to run Java, and nothing of a student's may run outside it.
         if (room != null) return serverMessage("Only Java programs are available in class mode.");
         if (mode == Mode.COMPARE) return serverMessage("The Compare tab is for Java programs.");
@@ -163,7 +163,7 @@ public final class Api {
     }
 
     /** The project's other source files, sent as flat "file.N.path" / "file.N.code" fields. */
-    private static List<Compiler.Source> otherFiles(Map<String, String> req) {
+    static List<Compiler.Source> otherFiles(Map<String, String> req) {
         List<Compiler.Source> out = new ArrayList<>();
         int n;
         try { n = Integer.parseInt(req.getOrDefault("fileCount", "0")); } catch (NumberFormatException e) { n = 0; }

@@ -21,7 +21,7 @@ import { exceptionName, firstSeen, handlerKind, indexVariableNames, lineCounts, 
 import { defaultSample, samples } from './samples';
 import { decodeShare, encodeShare } from './share';
 import { gridIndexVars } from './grid';
-import { callText, forAnalysis, langFields, langOfPath, type Lang } from './lang';
+import { LANGS, asLang, callText, forAnalysis, langFields, langOfPath, type Lang } from './lang';
 import { fetchRun } from './trace';
 import { findTests, hasMain, MAIN, pickTarget, targetFields, testKey, type RunTarget, type TestMethod } from './runTarget';
 import type { ClassInfo, CodeClass, Diagnostic, EndReason, Project, RunResult, Step } from './types';
@@ -56,6 +56,7 @@ export function projectFields(project: Project | null): Record<string, string> {
   if (project.workDir) out.workDir = project.workDir;
   if (project.root) out.root = project.root;
   if (project.python) out.python = project.python;
+  if (project.cxx) out.cxx = project.cxx;
   return out;
 }
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
@@ -97,8 +98,8 @@ const TAB_LIST: [Tab, string, typeof Layers][] = [
   ['compare', 'Compare', Scale],
 ];
 const TABS: Tab[] = TAB_LIST.map(([t]) => t);
-/** Tabs that only make sense for one language: the two memory models are the JVM's, and Tables reads Python's sqlite3. */
-const ONLY: Partial<Record<Tab, Lang>> = { map: 'java', space: 'java', compare: 'java', tables: 'python' };
+/** Tabs that only make sense for some languages: the two memory models are the JVM's, and Tables reads SQLite (sqlite3). */
+const ONLY: Partial<Record<Tab, Lang[]>> = { map: ['java'], space: ['java'], compare: ['java'], tables: ['python', 'cpp'] };
 /** Tabs that make their own runs instead of showing the trace's steps. */
 const OWN_RUN = new Set<Tab>(['growth', 'compare']);
 
@@ -119,7 +120,7 @@ function save(key: string, value: unknown) {
 }
 
 /** Each language keeps its own program in the browser. */
-const codeKey = (lang: Lang) => (lang === 'python' ? 'javalens.code.python' : 'javalens.code');
+const codeKey = (lang: Lang) => (lang === 'java' ? 'javalens.code' : 'javalens.code.' + lang);
 function savedCode(lang: Lang): string {
   try {
     return localStorage.getItem(codeKey(lang)) || defaultSample(lang).code;
@@ -129,7 +130,7 @@ function savedCode(lang: Lang): string {
 }
 
 export default function App() {
-  const [lang, setLang] = useState<Lang>(() => (!IN_VSCODE && load<string>('lang', 'java') === 'python' ? 'python' : 'java'));
+  const [lang, setLang] = useState<Lang>(() => (IN_VSCODE ? 'java' : asLang(load<string>('lang', 'java'))));
   const [code, setCode] = useState(() => (IN_VSCODE ? '' : savedCode(lang))); // VS Code sends the file
   const [stdin, setStdin] = useState('');
   const [project, setProject] = useState<Project | null>(null); // other files of the program (VS Code)
@@ -149,7 +150,7 @@ export default function App() {
   const [speed, setSpeed] = useState(2);
   const [fontSize, setFontSize] = useState(() => load('fontSize', 16));
   const [pickedTab, setTab] = useState<Tab>(() => load('tab', 'memory'));
-  const tabs = TAB_LIST.filter(([t]) => (ONLY[t] ?? lang) === lang);
+  const tabs = TAB_LIST.filter(([t]) => ONLY[t]?.includes(lang) ?? true);
   const tab: Tab = tabs.some(([t]) => t === pickedTab) ? pickedTab : 'memory';
   const [showCounts, setShowCounts] = useState(() => load('counts', false));
   const [showCode, setShowCode] = useState(!IN_VSCODE);
@@ -188,7 +189,7 @@ export default function App() {
     const open = () =>
       decodeShare(location.hash).then((s) => {
         if (!s) return;
-        setLang(s.lang === 'python' ? 'python' : 'java');
+        setLang(asLang(s.lang));
         setCode(s.code);
         setStdin(s.stdin ?? '');
         if (s.stdin) setShowStdin(true);
@@ -203,7 +204,7 @@ export default function App() {
   }, []);
 
   const share = async () => {
-    const hash = await encodeShare({ code, stdin: stdin || undefined, tab, step: index || undefined, lang: lang === 'python' ? lang : undefined });
+    const hash = await encodeShare({ code, stdin: stdin || undefined, tab, step: index || undefined, lang: lang === 'java' ? undefined : lang });
     const url = location.origin + location.pathname + location.search + hash;
     // The clipboard can be refused, or wait forever on a permission prompt: give it a moment, then
     // show the link ready to copy by hand.
@@ -229,7 +230,7 @@ export default function App() {
 
   // The class-mode sandbox runs only Java.
   useEffect(() => {
-    if (appVersion?.classMode && lang === 'python') switchLang('java');
+    if (appVersion?.classMode && lang !== 'java') switchLang('java');
   }, [appVersion, lang]);
 
   useEffect(() => save('fontSize', fontSize), [fontSize]);
@@ -391,7 +392,7 @@ export default function App() {
         setLang(langOfPath(msg.mainPath));
         setProject(
           msg.mainPath
-            ? { mainPath: msg.mainPath, files: msg.files ?? [], classpath: msg.classpath ?? [], workDir: msg.workDir ?? null, root: msg.root ?? null, python: msg.python ?? null }
+            ? { mainPath: msg.mainPath, files: msg.files ?? [], classpath: msg.classpath ?? [], workDir: msg.workDir ?? null, root: msg.root ?? null, python: msg.python ?? null, cxx: msg.cxx ?? null }
             : null,
         );
       }
@@ -450,8 +451,7 @@ export default function App() {
         {!IN_VSCODE && !appVersion?.classMode && (
           <label className="select-wrap" title="The language of the program">
             <select value={lang} onChange={(e) => switchLang(e.target.value as Lang)} aria-label="Language">
-              <option value="java">Java</option>
-              <option value="python">Python</option>
+              {LANGS.map(([l, name]) => <option key={l} value={l}>{name}</option>)}
             </select>
             <ChevronDown size={14} className="select-caret" />
           </label>
@@ -481,9 +481,9 @@ export default function App() {
               <select value={target} onChange={(e) => pickTargetFromMenu(e.target.value)} aria-label="What to run">
                 {hasMain(code, lang) && <option value={MAIN}>{lang === 'python' ? 'the program' : 'main()'}</option>}
                 {testGroups.map(([cls, list]) => (
-                  <optgroup key={cls} label={cls ? cls.slice(cls.lastIndexOf('.') + 1) : 'Test functions'}>
+                  <optgroup key={cls} label={cls ? cls.slice(cls.lastIndexOf('.') + 1) : lang === 'cpp' ? 'Test cases' : 'Test functions'}>
                     {list.map((t) => (
-                      <option key={testKey(t)} value={testKey(t)}>{t.method}()</option>
+                      <option key={testKey(t)} value={testKey(t)}>{t.method}{/^\w+$/.test(t.method) && lang !== 'cpp' ? '()' : ''}</option>
                     ))}
                   </optgroup>
                 ))}
@@ -702,12 +702,12 @@ export default function App() {
           )}
 
           <div className="view-scroll" ref={viewRef}>
-            {tab === 'memory' && <MemoryView step={step} prev={steps[index - 1]} indexNames={indexNames} steps={steps} index={index} gridVars={gridVars} showStatics={lang === 'python'} />}
+            {tab === 'memory' && <MemoryView step={step} prev={steps[index - 1]} indexNames={indexNames} steps={steps} index={index} gridVars={gridVars} showStatics={lang !== 'java'} showPlaces={lang === 'cpp'} />}
             {tab === 'map' && <MemoryMap step={step} prev={steps[index - 1]} layout={layout} />}
             {tab === 'algo' && <AlgoView steps={steps} index={index} code={code} project={project} stdin={stdin} samples={samples[lang]} lang={lang} />}
             {tab === 'space' && <AddressSpace steps={steps} step={step} prev={steps[index - 1]} index={index} layout={layout} />}
             {tab === 'tree' && <CallTree steps={steps} index={index} onPick={jumpTo} fontSize={fontSize} />}
-            {tab === 'classes' && <ClassesView java={lang === 'java'} classes={classes} steps={steps} index={index} />}
+            {tab === 'classes' && <ClassesView lang={lang} classes={classes} steps={steps} index={index} />}
             {tab === 'logic' && <LogicView code={code} project={project} lang={lang} steps={steps} index={index} />}
             {tab === 'tables' && <TablesView step={step} prev={steps[index - 1]} />}
             {tab === 'growth' && <Growth code={code} stdin={stdin} lang={lang} extra={{ ...langFields(lang), ...projectFields(project), ...targetFields(target) }} />}

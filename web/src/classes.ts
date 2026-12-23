@@ -2,8 +2,8 @@
 // method comes from.
 import type { ClassInfo, HeapObj, Step } from './types';
 
-/** "edu.unl.Main$Node" -> "Node": how the source names a class. */
-export const simpleClass = (cls: string) => cls.slice(Math.max(cls.lastIndexOf('.'), cls.lastIndexOf('$')) + 1);
+/** "edu.unl.Main$Node" -> "Node", C++'s "zoo::Cat" -> "Cat": how the source names a class. */
+export const simpleClass = (cls: string) => cls.slice(Math.max(cls.lastIndexOf('.'), cls.lastIndexOf('$'), cls.lastIndexOf(':')) + 1);
 
 export interface ClassNode {
   info: ClassInfo;
@@ -47,10 +47,14 @@ export const isShared = (cls: string, classes: ClassInfo[]) => classes.filter((c
 
 type Method = ClassInfo['methods'][number];
 
-/** Would `m` replace `inherited`? In Java the parameter types have to match too: speak(int) is another method than speak(). */
-export function replaces(m: Method, inherited: Method, java: boolean): boolean {
+/**
+ * Would `m` replace `inherited`? In Java the parameter types have to match too: speak(int) is another method
+ * than speak(). (In C++ a parameter's name can be left out, so only their number is compared.)
+ */
+export function replaces(m: Method, inherited: Method, lang: 'java' | 'python' | 'cpp'): boolean {
   if (m.name !== inherited.name) return false;
-  if (!java) return true;
+  if (lang === 'python') return true;
+  if (lang === 'cpp') return m.params.length === inherited.params.length;
   const type = (p: string) => p.slice(0, p.lastIndexOf(' ')).replace(/<.*>/, '');
   return m.params.length === inherited.params.length
     && m.params.every((p, i) => type(p) === type(inherited.params[i]) || /^[A-Z]\d?$/.test(type(inherited.params[i]))); // T can be any type
@@ -88,7 +92,7 @@ export function holdings(classes: ClassInfo[], steps: Step[]): Map<string, Holds
     if (c.kind === 'enum') continue; // its constants aren't something it holds
     for (const f of c.fields) {
       for (const word of f.type?.match(/[A-Za-z_]\w*/g) ?? []) {
-        if (names.has(word)) add(c.cls, { field: f.name, to: word, many: /[[<]/.test(f.type!) && !/^Optional/.test(f.type!) });
+        if (names.has(word)) add(c.cls, { field: f.name, to: word, many: /[[<]/.test(f.type!) && !/^(Optional|optional|(unique|shared|weak)_ptr)\b/.test(f.type!) });
       }
     }
   }

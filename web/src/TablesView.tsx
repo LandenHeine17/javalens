@@ -9,7 +9,7 @@ export default function TablesView({ step, prev }: { step: Step | undefined; pre
       <div className="growth-help">
         <h3>Watch a database change</h3>
         <p>
-          When the program has a SQLite database open (Python's <code>sqlite3</code>), its tables appear here, and every step shows the rows it added or changed.
+          When the program has a SQLite database open (Python's or C++'s <code>sqlite3</code>), its tables appear here, and every step shows the rows it added or changed.
         </p>
         <p className="muted">Try the Database example. Other databases, like MySQL, aren't shown.</p>
       </div>

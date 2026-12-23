@@ -1,4 +1,4 @@
-// Shapes of the JSON the server sends back (see Tracer.java, and pytrace.py for Python programs).
+// Shapes of the JSON the server sends back (see Tracer.java, pytrace.py for Python programs and cpptrace.py for C++).
 
 export type Value =
   | { k: 'p'; v: string } // primitive (int, double, boolean, char...)
@@ -30,13 +30,17 @@ export interface Frame {
   resumed?: boolean; // Python: a generator carrying on after a yield
 }
 
-export type HeapObj =
+/** C++: where an object is, when that isn't the heap ('leaked': on the heap, with no pointer to it left). */
+export type Place = 'stack' | 'static' | 'leaked';
+
+export type HeapObj = { place?: Place } & (
   | { kind: 'array'; type: string; len: number; items: Value[] }
   // java.util lists/stacks/queues/sets; `role` says how to draw it
   | { kind: 'list'; role?: 'list' | 'stack' | 'queue' | 'set'; type: string; len: number; items: Value[] }
   | { kind: 'map'; type: string; len: number; entries: { k: Value; v: Value }[] }
   | { kind: 'object'; type: string; fields: { name: string; type?: string; final?: boolean; v: Value }[] }
-  | { kind: 'opaque'; type: string };
+  | { kind: 'opaque'; type: string }
+);
 
 export interface Step {
   kind: 'line' | 'return' | 'exception';
@@ -52,7 +56,7 @@ export interface Step {
   catchFile?: string; // ...in this file, when it isn't the main file
   catchFrame?: number; // ...in this call; every call above it ends early (unwinds)
   hiddenFrames?: number;
-  dbs?: Database[]; // Python: the SQLite databases the program has open
+  dbs?: Database[]; // Python and C++: the SQLite databases the program has open
 }
 
 export interface Database {
@@ -74,7 +78,7 @@ export interface ClassInfo {
   bases: string[];
   line: number;
   file?: string; // when it isn't the main file
-  owner?: string; // Java: the class it's written inside
+  owner?: string; // Java and C++: the class it's written inside
   fields: { name: string; type?: string; static?: boolean }[];
   methods: { name: string; params: string[]; line: number; static?: boolean; abstract?: boolean }[];
 }
@@ -94,8 +98,9 @@ export interface Project {
   files: { path: string; code: string }[];
   classpath?: string[]; // the project's jars (absolute paths)
   workDir?: string | null; // the folder the program runs in, so it finds its data files
-  root?: string | null; // Python: the real folder the paths are relative to
+  root?: string | null; // Python and C++: the real folder the paths are relative to
   python?: string | null; // Python: the interpreter to use
+  cxx?: string | null; // C++: the compiler to use
 }
 
 /** A user class's methods and their bytecode size: the "Code" segment of the memory layout. */

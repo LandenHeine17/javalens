@@ -1337,7 +1337,7 @@ class Tracer:
                 items.append('{"name":%s,"type":%s,"v":%s}' % (quote(v.name), quote(v.type.name), self.value(v.type, data, 0, at)))
         label = call.fn.label
         if self.job.get('test') and re.match(r'TestBody$|lens_', label):
-            label = self.job['test']
+            label = 'test ' + self.job['test']
         return '{"id":%d,"method":%s,"cls":%s,"line":%d%s,"locals":[%s]' % (
             call.id, quote(label), quote(call.fn.cls), call.line, self.file_field(call.fn, 'file'), ','.join(items))
 
@@ -1594,7 +1594,12 @@ class Tracer:
                     return self.refer(whole, begin)  # an array handed to a function
                 if item.kind == 'class' or item.size == 0:
                     return None  # an arrow to the object itself says more
-                return plain('&%s[%d]' % (name, (address - begin) // item.size))
+                name += '[%d]' % ((address - begin) // item.size)
+                while item.kind == 'array' and item.name != target.name and item.target.size:  # a cell of int m[2][3]
+                    begin += (address - begin) // item.size * item.size
+                    item = item.target
+                    name += '[%d]' % ((address - begin) // item.size)
+                return plain('&' + name)
             if address == end and item is not None and item.kind != 'class':
                 return plain('the end of ' + name)
         return None

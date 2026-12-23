@@ -1,8 +1,8 @@
 // The conditions in a program (if, while, return a && b...) as logic: their parts, their truth table,
-// and which row of it the program is on. Works on Java and Python source, and on typed-in formulas.
+// and which row of it the program is on. Works on Java, C++ and Python source, and on typed-in formulas.
 import type { Frame, Step, Value } from './types';
 
-type Lang = 'java' | 'python';
+type Lang = 'java' | 'python' | 'cpp';
 
 export type Expr =
   | { op: 'atom'; key: string; text: string; neg: boolean } // x <= 3 is stored as "x > 3", negated
@@ -31,6 +31,7 @@ const maskStrings = (s: string) => s.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*
 // whole numbers in Python); a typed-in formula can use all of them.
 const OPERATORS: Record<Lang | 'typed', [BinaryOp, RegExp][]> = {
   java: [['or', /\|\|/y], ['and', /&&/y], ['xor', /\^/y]],
+  cpp: [['or', /\|\||\bor\b/y], ['and', /&&|\band\b/y], ['xor', /\^/y]],
   python: [['or', /\bor\b/y], ['and', /\band\b/y]],
   typed: [
     ['iff', /<->|↔|\biff\b/y],
@@ -41,7 +42,7 @@ const OPERATORS: Record<Lang | 'typed', [BinaryOp, RegExp][]> = {
     ['xor', /\^/y], // binds tighter than "and" in both languages
   ],
 };
-const NOT = { java: /^!(?!=)/, python: /^not\b/, typed: /^(?:not\b|!(?!=)|¬|~)/ };
+const NOT = { java: /^!(?!=)/, cpp: /^(?:!(?!=)|not\b)/, python: /^not\b/, typed: /^(?:not\b|!(?!=)|¬|~)/ };
 
 /** Where an operator appears outside brackets: [start, end], the last one (the first for "implies"). */
 function findTop(masked: string, re: RegExp, first: boolean): [number, number] | null {
@@ -76,13 +77,14 @@ function wrapped(masked: string): boolean {
 }
 
 const COMPARE_JAVA = /<=|>=|==|!=|(?<![<>-])[<>](?![<>])/y;
+const COMPARE_CPP = /<=(?!>)|>=|==|!=|(?<![<>=-])[<>](?![<>]|=>)/y; // not <=>
 const COMPARE = /\bis\s+not\b|\bnot\s+in\b|\bis\b|\bin\b|<=|>=|==|!=|(?<![<>-])[<>](?![<>])/y;
 const OPPOSITE: Record<string, string> = { '!=': '==', '<=': '>', '>=': '<', 'is not': 'is', 'not in': 'in' };
 
 /** Where the comparisons in a formula's smallest part are (outside brackets). */
 export function comparisons(text: string, lang?: Lang): { at: number; end: number; op: string }[] {
   const masked = maskStrings(text);
-  const re = lang === 'java' ? COMPARE_JAVA : COMPARE;
+  const re = lang === 'java' ? COMPARE_JAVA : lang === 'cpp' ? COMPARE_CPP : COMPARE;
   const out: { at: number; end: number; op: string }[] = [];
   let depth = 0;
   for (let i = 0; i < masked.length; i++) {
@@ -97,8 +99,9 @@ export function comparisons(text: string, lang?: Lang): { at: number; end: numbe
       }
     }
   }
-  // Java: "a > 0 == b > 0" isn't a chain, and "x instanceof List<String>" isn't a comparison: one question each.
-  return lang === 'java' && (out.length > 1 || /\binstanceof\b/.test(masked)) ? [] : out;
+  // Java and C++: "a > 0 == b > 0" isn't a chain, and neither "x instanceof List<String>" nor "get<int>(x)" is
+  // a comparison: one question each.
+  return (lang === 'java' || lang === 'cpp') && (out.length > 1 || /\binstanceof\b/.test(masked)) ? [] : out;
 }
 
 /** Parses a formula (typed in, or from source in a language); null when a part is missing ("a and") or its brackets don't match. */
@@ -205,6 +208,9 @@ export function allRows(atoms: string[]): Row[] {
 
 /** Comments removed and strings kept (same length). */
 function withoutComments(code: string, lang: Lang): string {
+  if (lang === 'cpp') { // # lines go too: they aren't part of any function
+    return code.replace(/(\/\*[\s\S]*?\*\/|\/\/[^\n]*|^[ \t]*#(?:[^\n]*\\\n)*[^\n]*)|R"(\w*)\([\s\S]*?\)\2"|"(?:\\.|[^"\\\n])*"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])*'/gm, (m, comment) => (comment ? m.replace(/[^\n]/g, ' ') : m));
+  }
   const re = lang === 'python'
     ? /("""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g
     : /(\/\*[\s\S]*?\*\/|\/\/[^\n]*)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
@@ -214,10 +220,11 @@ function withoutComments(code: string, lang: Lang): string {
 
 const STARTS: Record<Lang, RegExp> = {
   python: /^[ \t]*(?:(if|elif|while|assert|return)\b|[\w.]+(?:\[[^\]\n]*\])?[ \t]*(?::[^=\n]+)?(=)(?!=))/gm,
+  cpp: /\b(if|while|for|assert)\s*(?=\()|\b(return)\b|\b\w+(?:\[[^\]\n]*\])?\s*(=)(?!=)/g,
   java: /\b(if|while|for)\s*(?=\()|\b(return)\b|\b\w+(?:\[[^\]\n]*\])?\s*(=)(?!=)/g,
 };
 
-/** Where the condition of a Java "for (a; b; c)" is, or null for "for (x : list)". `at` is its "(". */
+/** Where the condition of a "for (a; b; c)" is, or null for "for (x : list)". `at` is its "(". */
 function forParts(masked: string, at: number): [number, number] | null {
   const semis: number[] = [];
   let depth = 0;
@@ -231,9 +238,10 @@ function forParts(masked: string, at: number): [number, number] | null {
 
 /** Every condition that combines at least two questions, or negates one. */
 export function findConditions(code: string, lang: Lang): Condition[] {
-  const clean = withoutComments(code, lang);
+  let clean = withoutComments(code, lang);
   const masked = maskStrings(clean);
   const out: Condition[] = [];
+  const braces = lang !== 'python'; // Java and C++: conditions in parentheses, statements that end with ;
   for (const m of masked.matchAll(STARTS[lang])) {
     const word = m[1] ?? m[2] ?? m[3];
     let start = m.index! + m[0].length;
@@ -242,23 +250,28 @@ export function findConditions(code: string, lang: Lang): Condition[] {
       if (!parts) continue; // for (int x : list)
       start = parts[0];
     }
-    const block = word === 'if' || word === 'elif' || word === 'while';
+    const block = word === 'if' || word === 'elif' || word === 'while' || (word === 'assert' && lang === 'cpp');
     let depth = 0, end = start;
     for (; end < masked.length; end++) {
       const c = masked[end];
       if ('([{'.includes(c)) depth++;
       else if (')]}'.includes(c)) {
-        if (--depth === 0 && lang === 'java' && block) { end++; break; } // the closing ) of if (...)
-      } else if (depth === 0 && (lang === 'java' ? c === ';' || (c === ',' && word === '=') : c === '\n' || (c === ':' && block) || (c === ',' && word === 'assert'))) break;
+        if (--depth === 0 && braces && block) { end++; break; } // the closing ) of if (...)
+      } else if (depth === 0 && (braces ? c === ';' || (c === ',' && word === '=') : c === '\n' || (c === ':' && block) || (c === ',' && word === 'assert'))) break;
     }
     if (lang === 'java' && findTop(masked.slice(start, end), /->/y, true)) continue; // a lambda
+    const first = lang === 'cpp' && block ? findTop(masked.slice(start + 1, end - 1), /;/y, false) : null;
+    if (first) { // if (auto it = m.find(x); it != m.end() && ...)
+      clean = clean.slice(0, start) + ' '.repeat(first[1]) + '(' + clean.slice(start + first[1] + 1);
+      start += first[1];
+    }
     const expr = parseLogic(clean.slice(start, end), lang);
     if (!expr || expr.op === 'atom' || expr.op === 'const') continue;
     const text = clean.slice(start, end).replace(/\s+/g, ' ').trim();
     if (/\blambda\b|\?|\bif\b.*\belse\b/.test(maskStrings(text))) continue; // a value picked or computed, not a condition
     const lineAt = (i: number) => code.slice(0, i).split('\n').length;
     const endLine = lineAt(start + clean.slice(start, end).trimEnd().length);
-    out.push({ line: lineAt(m.index! + m[0].length), endLine, kind: word === '=' ? 'value' : word, text: lang === 'java' && block ? text.slice(1, -1).trim() : text, expr });
+    out.push({ line: lineAt(m.index! + m[0].length), endLine, kind: word === '=' ? 'value' : word, text: braces && block ? text.slice(1, -1).trim() : text, expr });
   }
   return out;
 }
@@ -274,6 +287,8 @@ function known(v: Value | undefined): Known | undefined {
   if (v.k === 's') return v.v.endsWith('…') ? undefined : v.v;
   if (/^(None|True|False|true|false)$/.test(v.v)) return v.v === 'None' ? null : v.v.toLowerCase() === 'true';
   if (/^'.'$/.test(v.v)) return v.v[1]; // a char
+  if (v.v === 'nullptr') return null;
+  if (/^&|^dangling/.test(v.v)) return { ref: -1 }; // a C++ pointer to something: not null, and that's all it says
   const n = Number(v.v);
   return Number.isFinite(n) && (Number.isSafeInteger(n) || !Number.isInteger(n)) ? n : undefined;
 }
@@ -288,16 +303,30 @@ export function valueAt(source: string, step: Step, frame: Frame, lang: Lang): K
 
 const WRAPPERS = /^(Integer|Long|Short|Byte|Character|Double|Float|Boolean)$/;
 
-/** valueAt, and whether the value is a Java wrapper object (Integer...), which == compares by identity. */
-function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known; boxed: boolean } | undefined {
+interface Looked {
+  v: Known;
+  boxed: boolean; // a Java wrapper object (Integer...), which == compares by identity
+  pointer: boolean; // C++: == compares where it points, not what's there
+  unsigned: boolean; // C++: compared with an unsigned number, -1 is a huge one
+}
+
+/** The type of what's inside: int for int[], Node* for vector<Node*>. */
+const itemType = (type: string) => (/<(.*)>$/.exec(type)?.[1] ?? type.replace(/\[.*/, ''));
+
+function look(source: string, step: Step, frame: Frame, lang: Lang): Looked | undefined {
   let boxed = false;
+  let pointer = false;
+  let unsigned = false;
+  const dots = lang === 'cpp' ? ['.', '->'] : ['.'];
   let decimals = false; // a double was involved: 5.0 reads as 5 here, but 5.0 / 2 isn't 2
   const read = (v: Value | undefined, type?: string): Known => {
     boxed = lang === 'java' && WRAPPERS.test(type ?? '');
+    pointer = lang === 'cpp' && /\*$|^(unique|shared)_ptr</.test(type ?? '');
+    if (lang === 'cpp' && /^unsigned/.test(type ?? '')) unsigned = true;
     if (v?.k === 'p' && /^-?[\d.]*[.E]/.test(v.v)) decimals = true;
     return orFail(known(v));
   };
-  const tokens = source.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d+)?|[A-Za-z_]\w*|\/\/|\*\*|\S/g) ?? [];
+  const tokens = source.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d+)?|[A-Za-z_]\w*|\/\/|\*\*|->|::|\S/g) ?? [];
   let pos = 0;
   class Unknown extends Error {}
   const fail = (): never => { throw new Unknown(); };
@@ -305,13 +334,15 @@ function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known;
   const objectAt = (v: Known) => (v !== null && typeof v === 'object' ? step.heap[v.ref] ?? fail() : fail());
   const orFail = (v: Known | undefined): Known => (v === undefined ? fail() : v);
   const length = (v: Known) => {
-    if (typeof v === 'string') return v.length;
+    if (lang === 'cpp') unsigned = true;
+    if (typeof v === 'string') return lang === 'cpp' && /[^\x00-\x7f]/.test(v) ? fail() : v.length; // C++ counts bytes
     const o = objectAt(v);
     return 'len' in o ? o.len : fail();
   };
 
   const atom = (): Known => {
     const t = tokens[pos++] ?? fail();
+    pointer = lang === 'cpp' && t[0] === '"';
     if (/^["']/.test(t)) return /\\/.test(t) ? fail() : t.slice(1, -1);
     boxed = false;
     if (/^\d/.test(t)) {
@@ -327,7 +358,7 @@ function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known;
       const v = sum();
       return tokens[pos++] === ')' ? v : fail();
     }
-    if (/^(None|null)$/.test(t)) return null;
+    if (/^(None|null|nullptr)$/.test(t)) return null;
     if (/^(True|true)$/.test(t)) return true;
     if (/^(False|false)$/.test(t)) return false;
     if (t === 'len' && tokens[pos] === '(') {
@@ -339,37 +370,48 @@ function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known;
     const local = frame.locals.find((l) => l.name === t);
     if (local) return read(local.v, local.type);
     // a Java field used without "this.", or a Python global
-    const self = lang === 'java' ? frame.locals.find((l) => l.name === 'this')?.v : undefined;
+    const self = lang !== 'python' ? frame.locals.find((l) => l.name === 'this')?.v : undefined;
     const field = self?.k === 'r' ? step.heap[self.id] : undefined;
     if (field?.kind === 'object') {
       const f = field.fields.find((x) => x.name === t);
-      return read(f?.v, f?.type);
+      if (f || lang === 'java') return read(f?.v, f?.type);
     }
+    const shared = lang === 'cpp' ? step.statics?.find((c) => c.cls === 'global variables')?.fields.find((x) => x.name === t) : undefined;
+    if (shared) return read(shared.v, shared.type);
     const global = lang === 'python' && !frame.file ? step.stack[0]?.locals.find((l) => l.name === t) : undefined;
     return orFail(known(global?.v));
   };
   const postfix = (): Known => {
     let v = atom();
     for (;;) {
-      if (tokens[pos] === '[') {
-        pos++;
+      const at = lang === 'cpp' && dots.includes(tokens[pos]) && tokens[pos + 1] === 'at' && tokens[pos + 2] === '('; // v.at(i)
+      if (tokens[pos] === '[' || at) {
+        pos += at ? 3 : 1;
         const i = sum();
-        if (tokens[pos++] !== ']') fail();
+        if (tokens[pos++] !== (at ? ')' : ']')) fail();
+        pointer = false;
         if (typeof v === 'string') {
           v = orFail(v[num(i) < 0 && lang === 'python' ? v.length + num(i) : num(i)]);
           continue;
         }
         const o = objectAt(v);
         if (o.kind === 'map') v = read(o.entries.find((e) => known(e.k) === i)?.v);
-        else if (o.kind === 'array' || o.kind === 'list') v = read(o.items[num(i) < 0 && lang === 'python' ? o.len + num(i) : num(i)], o.type.replace(/\[.*/, ''));
+        else if (o.kind === 'array' || o.kind === 'list') v = read(o.items[num(i) < 0 && lang === 'python' ? o.len + num(i) : num(i)], itemType(o.type));
         else fail();
-      } else if (tokens[pos] === '.') {
+      } else if (dots.includes(tokens[pos])) {
         const name = tokens[pos + 1];
         pos += 2;
         if (lang === 'java' && (name === 'length' || name === 'size')) {
           if (tokens[pos] === '(' && tokens[pos + 1] === ')') pos += 2;
           v = length(v);
           boxed = false;
+          continue;
+        }
+        if (lang === 'cpp' && /^(size|length|empty)$/.test(name) && tokens[pos] === '(' && tokens[pos + 1] === ')') {
+          pos += 2;
+          const n = length(v);
+          v = name === 'empty' ? n === 0 : n;
+          pointer = false;
           continue;
         }
         const o = objectAt(v);
@@ -383,15 +425,15 @@ function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known;
     let v = postfix();
     while (['*', '/', '//', '%'].includes(tokens[pos])) {
       const op = tokens[pos++];
-      if (op === '/' && lang === 'java' && decimals) fail();
+      if (op === '/' && lang !== 'python' && decimals) fail();
       const a = num(v), b = num(postfix());
-      if (op !== '*' && b === 0) fail();
-      if (op === '/' && lang === 'java' && decimals) fail();
+      if (op !== '*' && (b === 0 || (unsigned && (a < 0 || b < 0)))) fail();
+      if (op === '/' && lang !== 'python' && decimals) fail();
       boxed = false;
       if (op === '*') v = a * b;
       else if (op === '//') v = Math.floor(a / b);
       else if (op === '%') v = lang === 'python' ? a - b * Math.floor(a / b) : a % b;
-      else v = lang === 'java' && Number.isInteger(a) && Number.isInteger(b) ? Math.trunc(a / b) : a / b;
+      else v = lang !== 'python' && Number.isInteger(a) && Number.isInteger(b) ? Math.trunc(a / b) : a / b;
     }
     return v;
   };
@@ -407,8 +449,9 @@ function look(source: string, step: Step, frame: Frame, lang: Lang): { v: Known;
   };
   try {
     const v = sum();
-    if (lang === 'java' && Number.isInteger(v) && Math.abs(v as number) > 2 ** 31 - 1) return undefined; // an int would have overflowed
-    return pos === tokens.length ? { v, boxed } : undefined;
+    if (unsigned && typeof v === 'number' && v < 0) return undefined; // it wrapped around to a huge number
+    if (lang !== 'python' && Number.isInteger(v) && Math.abs(v as number) > 2 ** 31 - 1) return undefined; // an int would have overflowed
+    return pos === tokens.length ? { v, boxed, pointer, unsigned } : undefined;
   } catch (e) {
     if (e instanceof Unknown) return undefined;
     throw e;
@@ -427,11 +470,14 @@ export function answerAt(key: string, step: Step, lang: Lang): boolean | undefin
   if (!frame) return undefined;
   const [c] = comparisons(key, lang);
   if (!c) {
-    const v = valueAt(key, step, frame, lang);
+    const found = look(key, step, frame, lang);
+    const v = found?.v;
     if (v === undefined || typeof v === 'boolean') return v;
     if (lang === 'java') return undefined;
-    if (v === null) return false; // Python: None, 0, "" and empty collections count as false
+    if (v === null) return false; // Python: None, 0, "" and empty collections count as false; C++: nullptr and 0
+    if (lang === 'cpp' && found!.pointer) return true; // and a pointer that isn't null as true
     if (typeof v !== 'object') return !!v;
+    if (lang === 'cpp') return undefined;
     const o = step.heap[v.ref];
     return o && 'len' in o ? o.len > 0 : undefined;
   }
@@ -446,10 +492,13 @@ export function answerAt(key: string, step: Step, lang: Lang): boolean | undefin
     if (!items || object(a) || !o || !('len' in o) || items.length < o.len || items.some((x) => x.k === 'r')) return undefined;
     return items.some((x) => known(x) === a);
   }
+  if (left.unsigned !== right.unsigned && [a, b].some((x) => typeof x === 'number' && x < 0)) return undefined; // -1 < v.size() is false in C++
   if (object(a) || object(b)) {
     if (object(a) !== object(b)) return c.op === '==' || c.op === 'is' ? false : undefined; // an object is never None
+    if (!step.heap[(a as { ref: number }).ref] || !step.heap[(b as { ref: number }).ref]) return undefined;
+    if (lang === 'cpp' && !(left.pointer && right.pointer)) return undefined;
     const sameObject = (a as { ref: number }).ref === (b as { ref: number }).ref;
-    return c.op === 'is' || (c.op === '==' && lang === 'java') ? sameObject : undefined; // == on objects runs __eq__
+    return c.op === 'is' || (c.op === '==' && lang !== 'python') ? sameObject : undefined; // == on objects runs __eq__
   }
   if (c.op === '==' || c.op === 'is') {
     if (a === null || b === null) return a === b;
@@ -459,9 +508,12 @@ export function answerAt(key: string, step: Step, lang: Lang): boolean | undefin
       if (typeof a === 'string' && !(isChar(key.slice(0, c.at), step) || isChar(key.slice(c.end), step))) return undefined; // same text isn't always the same String
       return a === b;
     }
+    if (lang === 'cpp' && (typeof a === 'string' || typeof b === 'string')) {
+      if (typeof a !== typeof b || (left.pointer && right.pointer)) return undefined; // 'A' == 65, or two char* (== compares where they point)
+    }
     return typeof a === 'string' || typeof b === 'string' ? a === b : Number(a) === Number(b); // True == 1
   }
-  if (typeof a !== typeof b || a === null || b === null) return undefined;
+  if (typeof a !== typeof b || a === null || b === null || (left.pointer && right.pointer)) return undefined;
   return c.op === '<' ? a < b : a > b;
 }
 

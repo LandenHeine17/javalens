@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { ancestry, classTree, holdings, isShared, replaces, runningIndex, runningMethod, type ClassNode, type Holds, type Running } from './classes';
+import type { Lang } from './lang';
 import type { ClassInfo, Step } from './types';
 
 /**
@@ -8,14 +9,14 @@ import type { ClassInfo, Step } from './types';
  * shows where an inherited or overridden method really comes from.
  */
 interface Props {
-  java: boolean;
+  lang: Lang;
   classes: ClassInfo[];
   steps: Step[];
   index: number;
 }
 
 interface Ctx {
-  java: boolean;
+  lang: Lang;
   classes: ClassInfo[];
   holds: Map<string, Holds[]>;
   alive: Map<string, number>; // class -> objects of exactly that class at this step
@@ -25,7 +26,7 @@ interface Ctx {
 
 const KIND_LABEL: Record<ClassInfo['kind'], string | null> = { class: null, abstract: 'abstract', interface: 'interface', enum: 'enum', record: 'record' };
 
-export default function ClassesView({ java, classes, steps, index }: Props) {
+export default function ClassesView({ lang, classes, steps, index }: Props) {
   const roots = useMemo(() => classTree(classes), [classes]);
   const holds = useMemo(() => holdings(classes, steps), [classes, steps]);
   const step = steps[index];
@@ -40,7 +41,7 @@ export default function ClassesView({ java, classes, steps, index }: Props) {
     for (const f of c.fields) if (f.v.k === 'p' || f.v.k === 's') shared.set(`${c.cls}.${f.name}`, f.v.k === 's' ? `"${f.v.v}"` : f.v.v);
   }
   const running = runningMethod(step, classes);
-  const ctx: Ctx = { java, classes, holds, alive, shared, running };
+  const ctx: Ctx = { lang, classes, holds, alive, shared, running };
 
   return (
     <div className="classes">
@@ -81,12 +82,12 @@ function ClassBox({ node, ctx }: { node: ClassNode; ctx: Ctx }) {
   const above = ancestry(info, ctx.classes).slice(1);
   const shared = isShared(info.cls, ctx.classes); // the trace only says "Node", so its objects can't be counted
   const current = running?.info === info ? runningIndex(running) : -1;
-  const isConstructor = (name: string) => name === '__init__' || name === info.cls;
+  const isConstructor = (name: string) => name === '__init__' || name === info.cls || name[0] === '~';
   const inherited = above.flatMap((c) =>
     c.methods
-      .filter((m) => m.name !== '__init__' && m.name !== c.cls && !m.static && !m.abstract && !info.methods.some((x) => replaces(x, m, ctx.java)))
+      .filter((m) => m.name !== '__init__' && m.name !== c.cls && m.name[0] !== '~' && !m.static && !m.abstract && !info.methods.some((x) => replaces(x, m, ctx.lang)))
       .map((m) => ({ m, from: c.cls })))
-    .filter(({ m }, i, all) => all.findIndex((x) => replaces(x.m, m, ctx.java)) === i);
+    .filter(({ m }, i, all) => all.findIndex((x) => replaces(x.m, m, ctx.lang)) === i);
   const count = shared ? 0 : ctx.alive.get(info.cls) ?? 0;
   const holds = (ctx.holds.get(info.cls) ?? []).filter((h) => !shared || info.fields.some((f) => f.name === h.field));
 
@@ -116,7 +117,7 @@ function ClassBox({ node, ctx }: { node: ClassNode; ctx: Ctx }) {
       {(info.methods.length > 0 || inherited.length > 0) && (
         <ul>
           {info.methods.map((m, i) => {
-            const overrides = !isConstructor(m.name) && above.find((c) => c.methods.some((x) => replaces(m, x, ctx.java)));
+            const overrides = !isConstructor(m.name) && above.find((c) => c.methods.some((x) => replaces(m, x, ctx.lang)));
             return (
               <li key={i} className={i === current ? 'running' : undefined}>
                 {m.name}({m.params.join(', ')})
@@ -128,7 +129,7 @@ function ClassBox({ node, ctx }: { node: ClassNode; ctx: Ctx }) {
           })}
           {inherited.map(({ m, from }, i) => (
             <li key={'i' + i} className="muted">
-              {m.name}({ctx.java ? m.params.join(', ') : ''}) from {from}
+              {m.name}({ctx.lang !== 'python' ? m.params.join(', ') : ''}) from {from}
             </li>
           ))}
         </ul>

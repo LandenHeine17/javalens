@@ -8,7 +8,7 @@ import { frame, int, intArray, local, step } from './fixtures.ts';
 // Real traces from the server (`POST /run` on samples/<name>.java). To refresh them, run the server
 // (./gradlew run) and save each response's {"delta":true,"steps":[...]}.
 const dir = new URL('./traces/', import.meta.url);
-const recorded = [...readdirSync(dir), ...readdirSync(new URL('python/', dir)).map((f) => 'python/' + f)] // python/: from pytrace.py
+const recorded = [...readdirSync(dir), ...['python/', 'cpp/'].flatMap((d) => readdirSync(new URL(d, dir)).map((f) => d + f))] // from pytrace.py and cpptrace.py
   .filter((f) => f.endsWith('.json'))
   .map((f) => ({ name: f, raw: JSON.parse(readFileSync(new URL(f, dir), 'utf8')).steps as RawStep[] }));
 

@@ -113,10 +113,10 @@ test('unittest and pytest tests are found, and picked when a file has nothing el
 test('Java: overloads are different methods, and two classes can both have a Node inside', () => {
   const method = (name: string, line: number, ...params: string[]) => ({ name, params, line });
   const cls = (name: string, line: number, methods: ReturnType<typeof method>[], more = {}): ClassInfo => ({ cls: name, kind: 'class', bases: [], line, fields: [], methods, ...more });
-  assert.equal(replaces(method('speak', 1, 'int times'), method('speak', 1), true), false);
-  assert.equal(replaces(method('speak', 1, 'int n'), method('speak', 1, 'int times'), true), true);
-  assert.equal(replaces(method('add', 1, 'String x'), method('add', 1, 'T x'), true), true);
-  assert.equal(replaces(method('speak', 1, 'times'), method('speak', 1), false), true); // Python has no overloads
+  assert.equal(replaces(method('speak', 1, 'int times'), method('speak', 1), 'java'), false);
+  assert.equal(replaces(method('speak', 1, 'int n'), method('speak', 1, 'int times'), 'java'), true);
+  assert.equal(replaces(method('add', 1, 'String x'), method('add', 1, 'T x'), 'java'), true);
+  assert.equal(replaces(method('speak', 1, 'times'), method('speak', 1), 'python'), true); // Python has no overloads
 
   const a = cls('Node', 2, [method('get', 3)], { owner: 'Stack' }), b = cls('Node', 2, [method('get', 3), method('get', 6, 'int i')], { owner: 'Queue', file: 'Queue.java' });
   const all = [cls('Stack', 1, []), a, cls('Queue', 1, [], { file: 'Queue.java' }), b, cls('Leaf', 9, [], { owner: 'Queue', file: 'Queue.java', bases: ['Node'] })];

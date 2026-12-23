@@ -83,6 +83,8 @@ export function shortValue(v: Value | null | undefined, heap: Record<string, Hea
         const text = o.items.map((x) => shortValue(x, heap)).join(',');
         if (text.length <= 24) return o.type === 'list' ? `[${text}]` : `(${text})`;
       }
+      if (o.kind === 'list' && /^(vector|array|deque)</.test(o.type) && o.len <= 6 && o.items.every((x) => x.k === 'p')) // C++'s
+        return `{${o.items.map((x) => (x as { v: string }).v).join(',')}}`;
       return o.type;
     }
   }
@@ -150,7 +152,7 @@ export function indexVariableNames(code: string): Set<string> {
   const names = new Set(COMMON_INDEX_NAMES);
   for (const m of code.matchAll(/\[\s*([A-Za-z_]\w*)/g)) names.add(m[1]);
   for (const m of code.matchAll(/\bfor\s+([A-Za-z_]\w*)\s+in\s+range\b/g)) names.add(m[1]); // Python
-  for (const m of code.matchAll(/for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=/g)) names.add(m[1]);
+  for (const m of code.matchAll(/\bfor\s*\(\s*(?:int|long|unsigned|auto|(?:std::)?size_t)\b[\w\s]*?\b([A-Za-z_]\w*)\s*=/g)) names.add(m[1]);
   return names;
 }
 
@@ -164,11 +166,12 @@ export interface Vary {
   substitute: (n: number) => string; // the whole program with the value replaced
 }
 
-/** Finds a line like `int n = 8; // @vary 1..20`, or in Python `n = 8  # @vary 1..20`. */
+/** Finds a line like `int n = 8; // @vary 1..20`, in Python `n = 8  # @vary 1..20`, or C++'s `#define N 8 // @vary 1..20`. */
 export function parseVary(code: string): Vary | null {
   const lines = code.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(.*?\b(\w+)\s*(?::\s*\w+\s*)?=\s*)(-?\d+)(\s*(?:;.*\/\/|#)\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/);
+    const m = lines[i].match(/^(.*?\b(\w+)\s*(?:(?::\s*\w+\s*)?=|[{(])\s*)(-?\d+)(\s*(?:[})]?\s*;.*\/\/|#)\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/)
+      ?? lines[i].match(/^(\s*#\s*define\s+(\w+)\s+)(-?\d+)(\s*\/\/\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/);
     if (!m) continue;
     const [, before, name, , after, from, to] = m;
     return {
@@ -286,10 +289,10 @@ export function stepChanges(prev: Step | undefined, step: Step | undefined, isNe
   }
 
   // static fields
-  const prevStatics = new Map((prev.statics ?? []).flatMap((c) => c.fields.map((f) => [`${c.cls}.${f.name}`, f.v] as [string, Value])));
+  const prevStatics = new Map((prev.statics ?? []).flatMap((c) => c.fields.map((f) => [c.cls === 'global variables' ? f.name : `${c.cls}.${f.name}`, f.v] as [string, Value])));
   for (const c of step.statics ?? []) {
     for (const f of c.fields) {
-      const key = `${c.cls}.${f.name}`;
+      const key = c.cls === 'global variables' ? f.name : `${c.cls}.${f.name}`;
       const was = prevStatics.get(key);
       if (was && !sameValue(was, f.v)) out.push(changeText(key, was, f.v, prev.heap, step.heap));
     }
