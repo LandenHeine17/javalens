@@ -6,11 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -33,8 +31,6 @@ public final class PythonRunner {
         List<String> python = find(req.get("python"));
         if (python == null) return Api.serverMessage(NOT_FOUND);
         Path dir = Files.createTempDirectory("javalens");
-        Process proc = null;
-        Set<ProcessHandle> started = new HashSet<>();
         try {
             Path script = dir.resolve("pytrace.py"), request = dir.resolve("request.json");
             Path result = dir.resolve("result.json"), log = dir.resolve("log.txt");
@@ -50,28 +46,18 @@ public final class PythonRunner {
                     .redirectErrorStream(true).redirectOutput(log.toFile());
             pb.environment().put("PYTHONDONTWRITEBYTECODE", "1"); // no __pycache__ in the student's folder
             pb.environment().put("PYTHONHASHSEED", "0"); // sets keep the same order every run
-            proc = pb.start();
-            Tracer.track(proc);
-            proc.getOutputStream().close();
-            // The script ends the processes the program started, except on Windows. They have to be found
-            // while the program still runs: afterwards they no longer count as its descendants.
-            long end = System.nanoTime() + KILL_AFTER_MS * 1_000_000;
-            while (!proc.waitFor(200, TimeUnit.MILLISECONDS) && System.nanoTime() < end) proc.descendants().forEach(started::add);
-            if (proc.isAlive() && !Files.exists(result)) {
-                return Api.serverMessage("Stopped: one line ran for longer than " + KILL_AFTER_MS / 1000
-                        + " seconds without finishing. Look for a very large range or calculation.");
+            // The script ends the processes the program started, except on Windows: Child sees to the rest.
+            try (Child process = new Child(pb)) {
+                if (!process.waitFor(KILL_AFTER_MS, () -> Files.exists(result))) {
+                    return Api.serverMessage("Stopped: one line ran for longer than " + KILL_AFTER_MS / 1000
+                            + " seconds without finishing. Look for a very large range or calculation.");
+                }
+                if (Files.exists(result)) return Files.readString(result);
+                String said = new String(Files.readAllBytes(log), StandardCharsets.UTF_8).strip();
+                return Api.serverMessage("Python stopped unexpectedly (exit code " + process.exitValue() + "). "
+                        + said.substring(Math.max(0, said.length() - 600)));
             }
-            if (Files.exists(result)) return Files.readString(result);
-            String said = new String(Files.readAllBytes(log), StandardCharsets.UTF_8).strip();
-            return Api.serverMessage("Python stopped unexpectedly (exit code " + proc.exitValue() + "). "
-                    + said.substring(Math.max(0, said.length() - 600)));
         } finally {
-            if (proc != null) {
-                proc.descendants().forEach(started::add);
-                started.forEach(ProcessHandle::destroyForcibly);
-                proc.destroyForcibly().waitFor(2, TimeUnit.SECONDS); // Windows can't delete files still in use
-                Tracer.untrack(proc);
-            }
             Compiler.deleteQuietly(dir);
         }
     }

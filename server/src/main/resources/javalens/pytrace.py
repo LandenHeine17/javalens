@@ -267,6 +267,26 @@ def shorten(text, limit=MAX_TEXT):
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def describe_database(ask, value, known_as=None):
+    """An SQLite database's tables as JSON. `ask` runs a query, `value` describes one cell (the C++ tracer uses this too)."""
+    name = lambda s: '"' + s.replace('"', '""') + '"'
+    file = next((row[2] for row in ask('PRAGMA database_list') if row[1] == 'main'), '')
+    tables = []
+    for (table,) in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid")[:30]:
+        refs = {row[3]: '%s.%s' % (row[2], row[4] or 'id') for row in ask('PRAGMA foreign_key_list(%s)' % name(table))}
+        columns = ask('PRAGMA table_info(%s)' % name(table))
+        cols = ['{"name":%s,"type":%s%s%s}' % (quote(c[1]), quote(c[2]), ',"pk":true' if c[5] else '',
+                                               ',"ref":' + quote(refs[c[1]]) if c[1] in refs else '')
+                for c in columns]
+        # +"col" is the stored value: "col" alone could go through the program's own converters
+        rows = ask('SELECT %s FROM %s LIMIT %d' % (', '.join('+%s AS "c"' % name(c[1]) for c in columns), name(table), MAX_ROWS))
+        count = ask('SELECT COUNT(*) FROM %s' % name(table))[0][0]
+        cell = lambda v: '{"k":"null"}' if v is None else value(v)
+        tables.append('{"name":%s,"cols":[%s],"count":%d,"rows":[%s]}' % (
+            quote(table), ','.join(cols), count, ','.join('[' + ','.join(map(cell, r)) + ']' for r in rows)))
+    return '{"name":%s,"tables":[%s]}' % (quote(known_as or os.path.basename(file) or 'in memory'), ','.join(tables))
+
+
 class Tracer:
     def __init__(self, program, out, count_only, on_stop):
         self.program = program
@@ -812,7 +832,7 @@ class Tracer:
                 ask = lambda sql: cur.execute(sql).fetchall()
                 key = (conn.total_changes, conn.in_transaction, ask('PRAGMA schema_version'), ask('PRAGMA data_version'))
                 if key != entry[1]:
-                    entry[2] = self.describe_database(ask)
+                    entry[2] = describe_database(ask, self.value)
                     entry[1] = key
                 cur.close()
             except sqlite3.ProgrammingError:
@@ -825,24 +845,6 @@ class Tracer:
             if entry[2]:
                 out.append(entry[2])
         return ','.join(out)
-
-    def describe_database(self, ask):
-        name = lambda s: '"' + s.replace('"', '""') + '"'
-        file = next((row[2] for row in ask('PRAGMA database_list') if row[1] == 'main'), '')
-        tables = []
-        for (table,) in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid")[:30]:
-            refs = {row[3]: '%s.%s' % (row[2], row[4] or 'id') for row in ask('PRAGMA foreign_key_list(%s)' % name(table))}
-            columns = ask('PRAGMA table_info(%s)' % name(table))
-            cols = ['{"name":%s,"type":%s%s%s}' % (quote(c[1]), quote(c[2]), ',"pk":true' if c[5] else '',
-                                                   ',"ref":' + quote(refs[c[1]]) if c[1] in refs else '')
-                    for c in columns]
-            # +"col" is the stored value: "col" alone could go through the program's own converters
-            rows = ask('SELECT %s FROM %s LIMIT %d' % (', '.join('+%s AS "c"' % name(c[1]) for c in columns), name(table), MAX_ROWS))
-            count = ask('SELECT COUNT(*) FROM %s' % name(table))[0][0]
-            cell = lambda v: '{"k":"null"}' if v is None else self.value(v)
-            tables.append('{"name":%s,"cols":[%s],"count":%d,"rows":[%s]}' % (
-                quote(table), ','.join(cols), count, ','.join('[' + ','.join(map(cell, r)) + ']' for r in rows)))
-        return '{"name":%s,"tables":[%s]}' % (quote(os.path.basename(file) if file else 'in memory'), ','.join(tables))
 
 
 # ------------------------------------------------------------------ the classes, from the source

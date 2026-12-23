@@ -26,8 +26,9 @@ import java.util.zip.GZIPOutputStream;
  *                 "classpath" (the project's jars, one absolute path per line) and "workDir" (the folder
  *                 the program runs in, so it finds its data files); both ignored in class mode;
  *                 "runClass" + "runMethod": run that test method instead of main;
- *                 "lang":"python": a Python program (see PythonRunner; not in class mode), with "root" (the
- *                 project's real folder), "python" (the interpreter to use) and "runFile" (the test's file);
+ *                 "lang":"python" or "cpp": another language (see PythonRunner and CppRunner; not in class mode),
+ *                 with "root" (the project's real folder), "runFile" (the test's file) and "python" or "cxx"
+ *                 (the interpreter or compiler to use);
  *                 "startAtCall" n: start recording at the n-th compare/compareTo call (not in class mode)
  * POST /count     same body                -> {"count": number of lines executed}   (Big-O chart)
  * POST /compare   same body                -> {"calls", "objects"}: every compare call (Compare tab; not in class mode)
@@ -105,8 +106,9 @@ public final class Api {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             Map<String, String> req = Json.parseFlatObject(body);
             long start = System.nanoTime();
-            if ("python".equals(req.get("lang"))) {
-                sendJson(ex, 200, python(req, mode, start));
+            String lang = req.getOrDefault("lang", "java");
+            if (!lang.equals("java")) {
+                sendJson(ex, 200, otherLanguage(lang, req, mode, start));
                 return;
             }
             // Jars and a run folder are the user's own files on this computer: never in class mode,
@@ -143,11 +145,16 @@ public final class Api {
         }
     }
 
-    private static String python(Map<String, String> req, Mode mode, long start) throws IOException, InterruptedException {
+    private static String otherLanguage(String lang, Map<String, String> req, Mode mode, long start) throws IOException, InterruptedException {
         // The class-mode sandbox only knows how to run Java, and nothing of a student's may run outside it.
-        if (room != null) return serverMessage("Python programs aren't available in class mode yet.");
+        if (room != null) return serverMessage("Only Java programs are available in class mode.");
         if (mode == Mode.COMPARE) return serverMessage("The Compare tab is for Java programs.");
-        String result = PythonRunner.run(req, workDir(req.get("workDir")), mode == Mode.COUNT);
+        Path workDir = workDir(req.get("workDir"));
+        String result = switch (lang) {
+            case "python" -> PythonRunner.run(req, workDir, mode == Mode.COUNT);
+            case "cpp" -> CppRunner.run(req, otherFiles(req), workDir, mode == Mode.COUNT);
+            default -> serverMessage("JavaLens doesn't know the language \"" + lang + "\".");
+        };
         return result.substring(0, result.length() - 1) + ",\"ms\":" + (System.nanoTime() - start) / 1_000_000 + "}";
     }
 
