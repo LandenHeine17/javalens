@@ -191,13 +191,14 @@ inline void InitGoogleTest() {}
 #define LENS_GTEST(suite, name, parent)                                                             \
     struct suite##_##name##_Test : parent {                                                         \
         void TestBody() override;                                                                   \
+        static void lens_suite(bool start) { start ? SetUpTestSuite() : TearDownTestSuite(); }      \
     };                                                                                              \
-    static int lens_added_##suite##_##name = lens::add(#suite "." #name, [] {                            \
-        suite##_##name##_Test::SetUpTestSuite();                                                    \
+    static int lens_added_##suite##_##name = lens::add(#suite "." #name, [] {                       \
+        suite##_##name##_Test::lens_suite(true);                                                    \
         auto test = std::make_unique<suite##_##name##_Test>();                                      \
         test->lens_run();                                                                           \
         test.reset();                                                                               \
-        suite##_##name##_Test::TearDownTestSuite();                                                 \
+        suite##_##name##_Test::lens_suite(false);                                                   \
     });                                                                                             \
     void suite##_##name##_Test::TestBody()
 #define TEST(suite, name) LENS_GTEST(suite, name, ::testing::Test)

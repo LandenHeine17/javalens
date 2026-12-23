@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -149,8 +151,11 @@ public final class CppRunner {
             return compileReply("[" + diagnostic(1, 1, 2, "This is a header. Run the .cpp file that has main() in it: JavaLens finds the headers itself.", "error", null) + "]");
         }
         Build build;
+        String client = req.get("client");
+        long number = client == null ? 0 : Long.parseLong(req.getOrDefault("runNumber", "0"));
+        if (client != null) LATEST.merge(client, number, Math::max);
         try {
-            build = build(program, compiler, count);
+            build = build(program, compiler, count, () -> client != null && LATEST.getOrDefault(client, number) > number);
         } catch (Refused e) {
             return e.getMessage();
         }
@@ -214,7 +219,11 @@ public final class CppRunner {
         pb.environment().putAll(env);
         pb.environment().remove("LC_ALL");
         try (Child process = new Child(pb)) {
-            if (!process.waitFor(COUNT_SECONDS * 1000 + 3000, null)) return "{\"ok\":true,\"end\":\"timeout\",\"count\":0}";
+            try {
+                if (!process.waitFor(COUNT_SECONDS * 1000 + 3000, null)) return "{\"ok\":true,\"end\":\"timeout\",\"count\":0}";
+            } finally {
+                process.killGroup();
+            }
         }
         List<String> cmd = gcov(compiler);
         if (cmd == null) return Api.serverMessage(compiler.llvm ? "Counting lines needs llvm-cov, from the package that is usually called llvm." : "Counting lines needs gcov, which normally comes with the compiler. " + HOW_TO_INSTALL);
@@ -277,6 +286,10 @@ public final class CppRunner {
     private static final List<String> TEST_HEADERS = List.of("gtest/gtest.h", "gmock/gmock.h", "catch.hpp", "catch2/catch.hpp", "catch2/catch_all.hpp",
             "catch2/catch_test_macros.hpp", "catch2/catch_approx.hpp", "catch2/catch_amalgamated.hpp", "catch_amalgamated.hpp", "doctest.h", "doctest/doctest.h");
 
+    private static boolean hasMain(String code) {
+        return MAIN.matcher(CppOutline.blank(code)).find();
+    }
+
     static boolean isSource(String path) {
         return path.matches("(?i).*\\.(cpp|cc|cxx|c\\+\\+)");
     }
@@ -315,7 +328,7 @@ public final class CppRunner {
                     }
                     String name = header.replaceFirst("\\.[^./]*$", "");
                     for (String f : files.keySet()) {
-                        if (isSource(f) && !seen.contains(f) && !MAIN.matcher(files.get(f)).find()
+                        if (isSource(f) && !seen.contains(f) && !hasMain(files.get(f))
                                 && (f.replaceFirst("\\.[^./]*$", "").equals(name) || sameName(f, header) && folder(f).equals("src"))) {
                             units.add(f);
                             queue.add(f);
@@ -325,7 +338,9 @@ public final class CppRunner {
             }
             List<String> spare = new ArrayList<>(); // only if something turns out to be missing
             for (String f : files.keySet()) {
-                if (isSource(f) && !units.contains(f) && !seen.contains(f) && !MAIN.matcher(files.get(f)).find() && !TESTS.matcher(files.get(f)).find()) spare.add(f);
+                if (!isSource(f) || units.contains(f) || seen.contains(f) || TESTS.matcher(files.get(f)).find()) continue;
+                // A main() of its own, like a small test in "#ifdef TEST": still the code for a header that's used.
+                if (!hasMain(files.get(f)) || seen.stream().anyMatch(h -> !isSource(h) && sameName(f, h))) spare.add(f);
             }
             boolean tests = units.stream().anyMatch(f -> TESTS.matcher(files.get(f)).find());
             return new Program(main, files, new ArrayList<>(units), spare, test, tests, req.get("root"));
@@ -405,13 +420,18 @@ public final class CppRunner {
     private static final int KEEP = 6;
     private static final Map<String, Build> BUILDS = new LinkedHashMap<>(16, 0.75f, true);
     private static final Object COMPILING = new Object(); // one program at a time: each may use several processes
+    /** Each open page's newest run. While someone types, older ones that are still waiting aren't worth compiling. */
+    private static final Map<String, Long> LATEST = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> oldest) { return size() > 200; }
+    });
     private static Path home; // compiled programs and JavaLens's own parts, until the server stops
 
-    private static Build build(Program program, Tool compiler, boolean count) throws IOException, InterruptedException, Refused {
+    private static Build build(Program program, Tool compiler, boolean count, BooleanSupplier outdated) throws IOException, InterruptedException, Refused {
         StringBuilder all = new StringBuilder(compiler.path + '\0' + count + '\0' + program.units + '\0' + (program.test != null) + '\0' + program.root);
         program.files.forEach((path, code) -> all.append('\0').append(path).append('\0').append(code));
         String key = hash(all.toString());
         synchronized (COMPILING) {
+            if (outdated.getAsBoolean()) throw new Refused(Api.serverMessage("A newer version of this program is being run."));
             synchronized (BUILDS) {
                 Build kept = BUILDS.get(key);
                 if (kept != null && Files.exists(kept.exe) && (!count || kept.users == 0)) {
@@ -443,7 +463,7 @@ public final class CppRunner {
     }
 
     private static Path home() throws IOException {
-        if (home == null) {
+        if (home == null || !Files.isDirectory(home)) { // some systems clean up their temporary files now and then
             home = Files.createTempDirectory("javalens").toRealPath();
             Path mine = home;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> Compiler.deleteQuietly(mine)));
@@ -452,7 +472,8 @@ public final class CppRunner {
             for (String header : TEST_HEADERS) {
                 Path file = parts.resolve("tests").resolve(header);
                 Files.createDirectories(file.getParent());
-                Files.writeString(file, "#include \"" + parts.resolve("lens_test.h").toString().replace('\\', '/') + "\"\n");
+                String more = header.endsWith("catch.hpp") ? "using Catch::Approx;\n" : ""; // Catch2's older versions
+                Files.writeString(file, "#include \"" + parts.resolve("lens_test.h").toString().replace('\\', '/') + "\"\n" + more);
             }
         }
         return home;
@@ -489,7 +510,7 @@ public final class CppRunner {
         if (program.root != null && new File(program.root).isDirectory()) own.addAll(List.of("-iquote", program.root)); // files that aren't C++ source
 
         List<Path> helpers = new ArrayList<>(List.of(helper("lens_runtime", flags, compiler)));
-        boolean ownMain = program.test == null && program.units.stream().anyMatch(u -> MAIN.matcher(program.files.get(u)).find());
+        boolean ownMain = program.test == null && program.units.stream().anyMatch(u -> hasMain(program.files.get(u)));
         if (program.test != null) own.addAll(List.of("-Dmain=lens_main_not_used", "-Wno-return-type")); // the test is run, not main
         if (program.tests) own.add("-Wno-parentheses"); // from CHECK(a == b)
         if (program.tests) {
@@ -503,11 +524,15 @@ public final class CppRunner {
         String missing = link(objects, helpers, program, build, compiler, count);
         List<String> spare = new ArrayList<>(program.spare);
         while (missing != null) { // the project's other files that mention what's missing
-            List<Pattern> names = missingNames(missing).stream().map(n -> Pattern.compile("\\b" + Pattern.quote(simpleName(n)) + "\\b")).toList();
+            List<Pattern> names = missingNames(missing).stream().map(CppRunner::mention).toList();
             List<String> useful = spare.stream().filter(f -> names.stream().anyMatch(n -> n.matcher(program.files.get(f)).find())).toList();
             if (useful.isEmpty()) break;
             spare.removeAll(useful);
-            objects.addAll(compileAll(useful, objects.size(), own, build, compiler, messages));
+            for (String f : useful) {
+                List<String> how = new ArrayList<>(own);
+                if (hasMain(program.files.get(f))) how.add("-Dmain=lens_other_main");
+                objects.addAll(compileAll(List.of(f), objects.size(), how, build, compiler, messages));
+            }
             missing = link(objects, helpers, program, build, compiler, count);
         }
         if (missing != null) throw new Refused(compileReply(linkProblem(missing, program, ownMain)));
@@ -632,7 +657,14 @@ public final class CppRunner {
     }
 
     private static String simpleName(String name) {
-        return name.replaceFirst("[(\\[].*", "").replaceFirst(".*[: ~]", "");
+        return name.replaceFirst("[(\\[].*", "").replaceFirst("<.*", "").replaceFirst(".*[: ~]", "");
+    }
+
+    /** Finds the name of something missing in a file: push for "Stack::push(int)", operator<< for "operator<<(std::ostream&, Vec const&)". */
+    static Pattern mention(String name) {
+        Matcher operator = Pattern.compile("\\boperator\\s*(\\(\\)|\\[]|[^\\w\\s(]+)").matcher(name);
+        if (operator.find()) return Pattern.compile("\\boperator\\s*" + Pattern.quote(operator.group(1).replaceFirst("(?<=[^<])<$|(?<=<<)<$", "")));
+        return Pattern.compile("\\b" + Pattern.quote(simpleName(name)) + "\\b");
     }
 
     private static String linkProblem(String said, Program program, boolean ownMain) {
@@ -642,17 +674,19 @@ public final class CppRunner {
             text = "This program has no main() function to start from.";
         } else if (!names.isEmpty()) {
             text = "Declared, but its code wasn't found: " + String.join(", ", names.stream().limit(5).toList())
-                    + ". Is its body missing, or in a file that isn't part of this project?";
+                    + (names.stream().anyMatch(n -> n.contains("<") && !n.contains("operator<") && program.files.values().stream().anyMatch(c -> mention(n).matcher(c).find()))
+                    ? ". The code of a template has to be in the header (.h) itself, where every file that uses it can see it."
+                    : ". Is its body missing, or in a file that isn't part of this project?");
         } else {
             Matcher twice = Pattern.compile("multiple definition of [`'](.*?)'|duplicate symbol '(.*?)'").matcher(said);
             text = twice.find() ? "Defined more than once: " + (twice.group(1) != null ? twice.group(1) : twice.group(2))
                     : "The program couldn't be put together: " + said.strip().substring(0, Math.min(500, said.strip().length()));
         }
         int line = 1; // where the first missing name is used, or main's file if that isn't clear
-        String name = names.isEmpty() ? "" : simpleName(names.iterator().next());
+        Pattern name = names.isEmpty() ? null : mention(names.iterator().next());
         String[] lines = program.files.get(program.main).split("\n", -1);
-        for (int i = 0; i < lines.length && !name.isEmpty(); i++) {
-            if (Pattern.compile("\\b" + Pattern.quote(name) + "\\b").matcher(lines[i]).find()) {
+        for (int i = 0; i < lines.length && name != null; i++) {
+            if (name.matcher(lines[i]).find()) {
                 line = i + 1;
                 break;
             }

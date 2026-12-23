@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <new>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -115,8 +116,13 @@ FIRST static void lens_start() {
 #endif
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
+        static std::ios_base::Init streams;
+        std::cout << std::unitbuf; // at once, also after sync_with_stdio(false)
     }
 #ifdef LENS_COUNT
+#ifndef _WIN32
+    setpgid(0, 0); // so that everything it starts can be stopped with it
+#endif
     const char *limit = std::getenv("LENS_LIMIT_MS");
     long ms = limit ? std::atol(limit) : 4000;
     std::signal(SIGSEGV, crashed), std::signal(SIGABRT, crashed), std::signal(SIGFPE, crashed), std::signal(SIGILL, crashed);

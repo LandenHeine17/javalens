@@ -220,7 +220,7 @@ function withoutComments(code: string, lang: Lang): string {
 
 const STARTS: Record<Lang, RegExp> = {
   python: /^[ \t]*(?:(if|elif|while|assert|return)\b|[\w.]+(?:\[[^\]\n]*\])?[ \t]*(?::[^=\n]+)?(=)(?!=))/gm,
-  cpp: /\b(if|while|for|assert)\s*(?=\()|\b(return)\b|\b\w+(?:\[[^\]\n]*\])?\s*(=)(?!=)/g,
+  cpp: /\b(if|while|for|assert)\s*(?:constexpr\s*)?(?=\()|\b(return)\b|\b\w+(?:\[[^\]\n]*\])?\s*(=)(?!=)/g,
   java: /\b(if|while|for)\s*(?=\()|\b(return)\b|\b\w+(?:\[[^\]\n]*\])?\s*(=)(?!=)/g,
 };
 
@@ -250,6 +250,7 @@ export function findConditions(code: string, lang: Lang): Condition[] {
       if (!parts) continue; // for (int x : list)
       start = parts[0];
     }
+    if (word === '=' && lang === 'cpp' && /\btemplate\s*<[^;{}()]*$/.test(masked.slice(0, m.index!))) continue; // template <class T, class = ...>
     const block = word === 'if' || word === 'elif' || word === 'while' || (word === 'assert' && lang === 'cpp');
     let depth = 0, end = start;
     for (; end < masked.length; end++) {

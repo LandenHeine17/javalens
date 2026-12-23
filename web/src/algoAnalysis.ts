@@ -340,7 +340,7 @@ export const ARRAY_LITERAL = /(\b(?:int|long|double|float|short|byte|Integer|Dou
 const PYTHON_LITERAL = /^(\w+\s*=\s*)\[(\s*-?[\d.]+(?:\s*,\s*-?[\d.]+)+\s*,?\s*)\]/m;
 
 /** And in C++: `int nums[] = {38, 27, 43};` or `std::vector<int> nums = {38, 27, 43};`. */
-const CPP_LITERAL = /(\b(?:int|long|double|float|short)\s+\w+\s*\[)\s*\d*\s*(\]\s*=?\s*)\{([^{}]*)\}|(\b(?:std::)?(?:vector|deque)\s*<\s*(?:int|long|double|float|short)\s*>\s+\w+\s*=?\s*)()\{([^{}]*)\}/;
+const CPP_LITERAL = /(\b(?:int|long|double|float|short)\s+\w+\s*\[)\s*\w*\s*(\]\s*=?\s*)\{([^{}]*)\}|(\b(?:std::)?(?:vector|deque)\s*<\s*(?:int|long|double|float|short)\s*>\s+\w+\s*=?\s*)()\{([^{}]*)\}/;
 
 /** Program B with its first array literal replaced by program A's, so a race uses the same input. */
 export function withSameInput(a: string, b: string): string | null {

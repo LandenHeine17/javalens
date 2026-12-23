@@ -59,6 +59,10 @@ export function projectFields(project: Project | null): Record<string, string> {
   if (project.cxx) out.cxx = project.cxx;
   return out;
 }
+/** Tells the server which runs come from this page, so it can skip one that a newer one has replaced. */
+const CLIENT = Math.random().toString(36).slice(2);
+let runNumber = 0;
+
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
 const STACKED_QUERY = '(max-width: 900px)';
@@ -274,7 +278,7 @@ export default function App() {
     abortRef.current = ctrl;
     setStatus({ kind: 'running', text: 'running…' });
     try {
-      const fields = { code: source, stdin: input, ...langFields(language), ...projectFields(proj), ...targetFields(tgt), ...(fromCall ? { startAtCall: String(fromCall) } : {}) };
+      const fields = { code: source, stdin: input, client: CLIENT, runNumber: String(++runNumber), ...langFields(language), ...projectFields(proj), ...targetFields(tgt), ...(fromCall ? { startAtCall: String(fromCall) } : {}) };
       const data: RunResult = await fetchRun(fields, ctrl.signal);
       if (data.ok) {
         setCodeSeg(data.code ?? []);

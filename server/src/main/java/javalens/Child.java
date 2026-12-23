@@ -28,6 +28,15 @@ final class Child implements AutoCloseable {
         return true;
     }
 
+    /** For a program that made itself the leader of a process group: stops everything in it. */
+    void killGroup() throws InterruptedException {
+        try {
+            new ProcessBuilder("kill", "-9", "--", "-" + proc.pid()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(2, TimeUnit.SECONDS);
+        } catch (IOException e) {
+            // Windows has no process groups
+        }
+    }
+
     int exitValue() {
         return proc.exitValue();
     }

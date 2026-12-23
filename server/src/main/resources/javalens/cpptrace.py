@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pytrace import MAX_DEPTH, MAX_FRAMES, MAX_ITEMS, MAX_OBJECTS, MAX_OUTPUT, MAX_STEPS, describe_database, plain, quote, shorten  # noqa: E402
 
 PTR = 8  # only 64-bit programs
+LOG_SIZE = 24 << 20  # lens_log in lens_runtime.cpp
 # What reading an object goes wrong with when it isn't filled in yet, or has a layout this doesn't know.
 BROKEN = (struct.error, TypeError, IndexError, StopIteration, AttributeError, KeyError, ZeroDivisionError)
 ERRORS = re.compile(r'\b(exception|\w+_error|bad_\w+|out_of_range|invalid_argument)$')
@@ -75,6 +76,8 @@ class T:
         return self.name.split('<')[0] if self.kind == 'class' and self.is_std else ''
 
     is_std = False
+    native = None  # the debugger's own type, for classes
+    virtual = None  # its virtual base classes: see virtual_bases
 
     def find(self, *names):
         """(offset, T) of the first field with one of these names, looking inside nested structs too."""
@@ -218,9 +221,26 @@ class Function:
         self.result = None  # T of what it returns
         self.indirect = False  # returned through memory
 
+    def line_of(self, pc):
+        i = bisect.bisect_right(self.lines, (pc, 1 << 30)) - 1
+        return self.lines[i][1] if i >= 0 else None
+
     @property
     def label(self):
         return self.name
+
+
+def find_jumps(code):
+    """(return instructions, [(from, to)] of jumps back) in [(address, assembly)]."""
+    returns, back = [], []
+    for at, text in code:
+        if re.match(r'(rep[a-z]* |bnd )?ret', text):
+            returns.append(at)
+        elif re.match(r'(j|b\b|b\.|cbn?z|tbn?z)', text):
+            to = re.search(r'0x([0-9a-f]+)\s*(<|$)', text)
+            if to and int(to.group(1), 16) < at:
+                back.append((at, int(to.group(1), 16)))
+    return returns, back
 
 
 class Var:
@@ -335,10 +355,10 @@ class Gdb:
                 found += [sal.symtab for sal in sals if sal.symtab is not None and sal.symtab not in found]
         return self.symtabs_of[path]
 
-    def returns(self, fn):
-        """The addresses of a function's return instructions."""
+    def jumps(self, fn):
+        """The addresses of a function's return instructions, and (from, to) of its jumps back, which make loops."""
         code = self.gdb.newest_frame().architecture().disassemble(fn.low, fn.high - 1)
-        return [i['addr'] for i in code if re.match(r'(rep[a-z]* |bnd )?ret', i['asm'])]
+        return find_jumps((i['addr'], i['asm']) for i in code)
 
     def variables(self, fn, pc, fp):
         """The variables in scope at an address, outer blocks first. The program is stopped there."""
@@ -377,13 +397,13 @@ class Gdb:
             for symtab in self.symtabs(path):
                 for block in (symtab.global_block(), symtab.static_block()):
                     for sym in block:
-                        if not sym.is_variable or sym.name in seen or same_path(sym.symtab.fullname()) not in self.user_files:
+                        if not sym.is_variable or sym.name in seen or 'lens_' in sym.name or same_path(sym.symtab.fullname()) not in self.user_files:
                             continue
                         seen.add(sym.name)
                         try:
                             value = sym.value()
                             t = self.type(sym.type)
-                            out.append((sym.name, t, int(value.address.address if t.kind == 'ref' else value.address)))
+                            out.append((re.sub(r'\[abi:\w+\]', '', sym.name), t, int(value.address.address if t.kind == 'ref' else value.address)))
                         except (gdb.error, TypeError, AttributeError):
                             pass
         return out
@@ -416,6 +436,7 @@ class Gdb:
         elif code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
             out = T('class', name, t.sizeof, load=lambda: self.layout(t))
             out.is_std = (t.name or '').startswith(('std::', '__gnu_cxx::'))
+            out.native = t
             self.types[key] = out
             for i in range(4):
                 try:
@@ -459,6 +480,20 @@ class Gdb:
             start = bits // 8 if not size else bits // 8 // ft.size * ft.size
             out.append((f.name or '', start, ft, f.is_base_class, (bits - start * 8, size) if size else None))
         return out
+
+    def virtual_bases(self, t, address):
+        """[(T, offset)]: the base classes an object of this class shares; where they are is only known for an object."""
+        if t.virtual is None:
+            t.virtual = [f for f in t.native.fields() if f.is_base_class and not isinstance(getattr(f, 'bitpos', None), int)]
+        if not t.virtual:
+            return []
+        value = self.gdb.Value(address).cast(t.native.pointer()).dereference()
+        return [(self.type(f.type), int(value[f].address) - address) for f in t.virtual]
+
+    def sections(self):
+        """[(name, start, end)] of the program's own file in memory."""
+        text = self.gdb.execute('info files', to_string=True)
+        return [(m.group(3), int(m.group(1), 16), int(m.group(2), 16)) for m in re.finditer(r'(0x[0-9a-f]+) - (0x[0-9a-f]+) is (\S+)[ \t]*$', text, re.M)]
 
     def type_named(self, name):
         try:
@@ -598,8 +633,8 @@ class Lldb:
             found.append(fn)
         return found
 
-    def returns(self, fn):
-        return [i.GetAddress().GetLoadAddress(self.target) for i in fn.sb.GetInstructions(self.target) if i.GetMnemonic(self.target).startswith('ret')]
+    def jumps(self, fn):
+        return find_jumps((i.GetAddress().GetLoadAddress(self.target), i.GetMnemonic(self.target) + ' ' + i.GetOperands(self.target)) for i in fn.sb.GetInstructions(self.target))
 
     def variables(self, fn, pc, fp):
         frame = self.frame()
@@ -667,6 +702,7 @@ class Lldb:
         elif kind in (lldb.eTypeClassStruct, lldb.eTypeClassClass, lldb.eTypeClassUnion):
             out = self.types[key] = T('class', name, size, load=lambda: self.layout(t))
             out.is_std = text.startswith(('std::', '__gnu_cxx::'))
+            out.native = t
             for i in range(min(4, t.GetNumberOfTemplateArguments())):
                 if t.GetTemplateArgumentKind(i) == lldb.eTemplateArgumentKindType:
                     out.targs.append(self.type(t.GetTemplateArgumentType(i)))
@@ -692,8 +728,11 @@ class Lldb:
 
     def layout(self, t):
         out = []
+        shared = {t.GetVirtualBaseClassAtIndex(i).GetName() for i in range(t.GetNumberOfVirtualBaseClasses())}
         for i in range(t.GetNumberOfDirectBaseClasses()):
             m = t.GetDirectBaseClassAtIndex(i)
+            if m.GetName() in shared:
+                continue
             out.append((m.GetName() or '', m.GetOffsetInBytes(), self.type(m.GetType()), True, None))
         for i in range(t.GetNumberOfFields()):
             m = t.GetFieldAtIndex(i)
@@ -709,6 +748,33 @@ class Lldb:
     @staticmethod
     def has_table(t):
         return any(name.startswith('_vptr') or base and Lldb.has_table(ft) for name, _, ft, base, _ in t.fields)
+
+    def virtual_bases(self, t, address):
+        if t.virtual is None:
+            t.virtual = [t.native.GetVirtualBaseClassAtIndex(i).GetName() for i in range(t.native.GetNumberOfVirtualBaseClasses())]
+        out = []
+        if t.virtual:
+            value = self.target.CreateValueFromAddress('it', self.lldb.SBAddress(address, self.target), t.native)
+            value.SetPreferSyntheticValue(False)
+            for child in value:
+                if child.GetType().GetName() in t.virtual and child.GetLoadAddress() != self.lldb.LLDB_INVALID_ADDRESS:
+                    out.append((self.type(child.GetType()), child.GetLoadAddress() - address))
+        return out
+
+    def sections(self):
+        out = []
+
+        def walk(section):
+            at = section.GetLoadAddress(self.target)
+            if section.GetNumSubSections():
+                for i in range(section.GetNumSubSections()):
+                    walk(section.GetSubSectionAtIndex(i))
+            elif at != self.lldb.LLDB_INVALID_ADDRESS:
+                out.append((section.GetName(), at, at + section.GetByteSize()))
+        module = self.target.GetModuleAtIndex(0)
+        for i in range(module.GetNumSections()):
+            walk(module.GetSectionAtIndex(i))
+        return out
 
     def type_named(self, name):
         t = self.target.FindFirstType(name)
@@ -866,6 +932,8 @@ class Tracer:
         self.prev_frames, self.prev_heap, self.prev_statics, self.prev_dbs = {}, {}, '', ''
         self.queue = []
         self.places = None
+        self.leaked = set()  # serials of blocks that are lost for good
+        self.scanning = 0  # seconds spent looking for pointers to blocks
 
         self.slots, self.databases = [], {}  # sqlite3** given to sqlite3_open; open sqlite3* -> (its last contents, their JSON, its name)
 
@@ -877,21 +945,31 @@ class Tracer:
         self.ends = {}  # address of a return instruction -> function
         self.functions = [f for f in d.functions() if self.written(f)]
         self.special = {}
+        self.first_at = {}  # (function, line) -> the first address with a stop for it
         own = {f.cls for f in self.functions if f.name.startswith('~')}
         self.with_destructor = {c for c in own if c}
         for fn in self.functions:
             fn.brace = fn.last if fn.last > fn.first and self.text(fn, fn.last).startswith('}') else None
             before = None
+            returns, back = d.jumps(fn)
+            loops = {}  # a loop all on one line -> where each round starts
+            for start, to in back:
+                line = fn.line_of(start)
+                if to > fn.low and line == fn.line_of(to) and re.search(r'\b(for|while|do)\b.*[;}]\s*(//.*|/\*.*)?$', self.text(fn, line)):
+                    loops.setdefault(line, []).append(to)
             for pc, line in fn.lines:
                 if pc == fn.low:
                     continue  # setting up the call: its parameters aren't in place yet
                 if line == fn.first and fn.last > fn.first and not fn.constructor and pc != fn.lines[-1][0]:
                     continue  # the rest of "int main() {"
-                if line == before and line != fn.brace and not re.match(r'for\b.*;$', self.text(fn, line)):
-                    continue  # another part of the same line: one stop is enough, except for a loop all on one line
+                if line == before and line != fn.brace:
+                    continue  # another part of the same line: one stop is enough
                 before = line
                 self.at[pc] = (fn, line)
-            for pc in d.returns(fn):
+                self.first_at.setdefault((fn, line), pc)
+            for line, starts in loops.items():
+                self.at.update((pc, (fn, line)) for pc in starts)
+            for pc in returns:
                 self.ends[pc] = fn
         for name, handler in (('__cxa_throw', self.on_throw), ('__cxa_rethrow', self.on_rethrow), ('__cxa_begin_catch', self.on_catch),
                               ('lens_begin', self.on_begin), ('lens_end', self.on_end), ('sqlite3_open', self.on_open),
@@ -901,9 +979,19 @@ class Tracer:
                 self.special[address] = handler
         d.set_breakpoints(sorted(set(self.at) | set(self.ends) | set(self.special)))
         self.globals = [(n, t, a) for n, t, a in d.globals() if t.kind != 'func' and 'lens_' not in n]
-        self.globals_size = [(a, a + max(1, t.size)) for _, t, a in self.globals]
+        log = self.memory.log_at or 0
+        sections = d.sections()
+        self.own_memory = [(a, b) for _, a, b in sections]
+        # Where global and static variables are, without the log of every new and delete.
+        self.data = [(x, y) for n, a, b in sections if re.match(r'(__DATA.*)?\.?_*(data|bss|common)$', n)
+                     for x, y in ((a, min(b, log)), (max(a, log + LOG_SIZE), b)) if x < y] if log else []
         self.deadline = time.monotonic() + self.job['seconds']
-        self.stack_top = d.register('sp' if d.arm else 'rsp') + (1 << 20)
+        self.stack_top = self.stack_pointer() + (1 << 20)
+        self.stack_start = max(self.stack_pointer(), d.register(d.fp_name)) + 256
+        try:
+            self.group = d.pid if os.getpgid(d.pid) == d.pid else None
+        except (AttributeError, OSError):
+            self.group = None
 
         def watchdog():  # for a line that never ends by itself, like sleep(100)
             time.sleep(self.job['seconds'] + 0.3)
@@ -952,6 +1040,9 @@ class Tracer:
                 if len(self.calls) > MAX_DEPTH:
                     self.end = 'too_deep'
                     return
+
+    def stack_pointer(self):
+        return self.d.register('sp' if self.d.arm else 'rsp')
 
     sources = {}
 
@@ -1006,6 +1097,9 @@ class Tracer:
         call = self.call_for(fn, self.d.register(self.d.fp_name))
         if call is None:
             return
+        if line != call.line and pc != self.first_at[(fn, line)] and any(
+                v.line == line and v.type.kind == 'array' and v.type.target.kind == 'class' for v in self.variables_at(call, pc)):
+            return  # back at "string names[2];": the end of its block, where the strings are destroyed
         if call.closing:
             if line == fn.brace:
                 return  # cleaning up after its closing brace
@@ -1017,8 +1111,8 @@ class Tracer:
             return
         if line == call.line and pc != call.start and not re.search(r'\b(for|while|do)\b', self.text(fn, line)):
             return  # going round inside one statement, like cleaning up the parts of a list
-        if line != fn.brace and self.text(fn, line) in ('}', '};'):
-            return  # the end of a block, where its objects are destroyed
+        if line != fn.brace and re.fullmatch(r'\}[\s)\]},;]*', self.text(fn, line)):
+            return  # the end of a block, where its objects are destroyed, or of a call with a lambda in it
         call.resume = call.before, call.line, call.start, call.visited
         call.visited = {pc}
         call.before, call.line, call.start = call.line, line, pc
@@ -1032,9 +1126,13 @@ class Tracer:
             return
         self.add_step('line', self.look())
 
-    def update_variables(self, call, pc, line):
+    def variables_at(self, call, pc):
         if pc not in self.variables:
             self.variables[pc] = self.d.variables(call.fn, pc, call.fp)
+        return self.variables[pc]
+
+    def update_variables(self, call, pc, line):
+        self.variables_at(call, pc)
         live = set()
         closing = line == call.fn.brace  # nothing new is declared there
         for v in self.variables[pc]:
@@ -1073,7 +1171,8 @@ class Tracer:
         if not calls or calls[-1].fn is not fn:
             return False
         call = calls[-1]
-        look = call.closing or self.look()
+        look = call.closing or self.look(ending=True)
+        self.floor = self.stack_pointer()  # the call's own variables are gone now
         result = self.result(fn, call)
         if result is not None:
             look['frames'][-1] = (call.id, look['frames'][-1][1] + ',"ret":' + result)
@@ -1094,6 +1193,7 @@ class Tracer:
         first, second = ('x0', 'x1') if d.arm else ('rax', 'rdx')
         if t.kind == 'float':
             return self.value(t, d.vector(0), 0, 0) if t.size in (4, 8) else None
+        off = 0
         if t.kind != 'class':
             return self.value(t, whole(first), 0, 0)
         limit = t.size in (1, 2, 4, 8) if d.windows else t.size <= 16
@@ -1112,7 +1212,16 @@ class Tracer:
             address = call.result_at if d.arm else d.register(first)
             data = d.read(address, t.size)
             return self.value(t, data, 0, address) if data else None
-        text = self.small(t, data, 0) or self.describe(t, data, 0, call.fp)
+        if t.std == 'optional':
+            has, held = t.find('_M_engaged', '__engaged_'), t.find('_M_value', '__val_')
+            if not has or not held:
+                return None
+            if not data[has[0]]:
+                return plain('nullopt')
+            off, t = held
+            if t.kind != 'class':
+                return self.value(t, data, off, 0)
+        text = self.small(t, data, off) or self.describe(t, data, off, call.fp + off)
         if text.startswith('{"kind"'):  # it only exists in registers: give it a number of its own
             number = self.number(('result', call.id), 0, t)
             self.extra[number] = text
@@ -1138,9 +1247,22 @@ class Tracer:
         """Can it be copied byte by byte? (Otherwise it's returned through memory.)"""
         if t.name not in self.trivial:
             self.trivial[t.name] = not (t.std in LIBRARY and t.std not in ('array', 'pair', 'optional') or t.std in ('string', 'function', 'tuple')
-                                        or t.name in self.with_destructor or any(
+                                        or t.name in self.with_destructor or not t.is_std and self.copies_itself(t) or any(
                 name.startswith('_vptr') or ft.kind == 'class' and not self.is_trivial(ft) for name, _, ft, _, _ in t.fields))
         return self.trivial[t.name]
+
+    def copies_itself(self, t):
+        """Does it have a copy or move constructor of its own, like "Fraction(const Fraction &other)"?"""
+        if self.source is None:
+            parts = []
+            for path in self.job['files']:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    parts.append(f.read())
+            self.source = '\n'.join(parts)
+        name = re.escape(re.sub(r'<.*', '', t.name).rpartition('::')[2])
+        return re.search(r'\b%s\s*\(\s*(const\s+)?%s\s*(<[^()]*>\s*)?(const\s*)?&&?\s*\w*\s*\)(?!\s*(noexcept\s*)?=\s*(default|delete)\b)' % (name, name), self.source) is not None
+
+    source = None
 
     # -------------------------------------------------------------- exceptions
 
@@ -1151,7 +1273,7 @@ class Tracer:
         args = ('x0', 'x1') if d.arm else ('rcx', 'rdx') if d.windows else ('rdi', 'rsi')
         thrown, info = d.register(args[0]), d.register(args[1])
         m = re.match(r'typeinfo for ([^@]*)', d.symbol_at(info))
-        full = m.group(1) if m else 'exception'
+        full = m.group(1) if m else self.thrown_type(info) or 'exception'
         t = d.type_named(full)
         name, text = clean_type(full), ''
         if t is None:
@@ -1165,6 +1287,18 @@ class Tracer:
         self.messages[thrown] = (name, text)
         self.exception = name + (': ' + shorten(text, 500) if text else '')
         self.show_exception()
+
+    def thrown_type(self, info):
+        """A thrown object's class from its type_info, when the library has no symbols (macOS): St13runtime_error."""
+        raw = self.d.read(info + PTR, PTR)
+        name = self.c_string(struct.unpack('<Q', raw)[0] & (1 << 63) - 1) if raw else None
+        m = re.match(r'(N?)(St)?((?:\d+\w+)*)', name or '')
+        parts, rest = ['std'] if m and m.group(2) else [], m.group(3) if m else ''
+        while rest and rest[0].isdigit():
+            size = re.match(r'\d+', rest).group()
+            parts.append(rest[len(size):len(size) + int(size)])
+            rest = rest[len(size) + int(size):]
+        return '::'.join(p for p in parts if p != '__1') if len(parts) > (parts[:1] == ['std']) else None
 
     def bare_string(self, address):
         """A std::string of libc++ (macOS) when the debugger doesn't know the type."""
@@ -1258,10 +1392,10 @@ class Tracer:
             if self.pending is not None:
                 return True  # an exception nothing caught
             said = [l for l in self.output().split('\n') if l.strip()]
-            why = said[-1].strip() if said else ''
-            check = re.search(r"Assertion [`'](.*?)' failed", why)
-            if check:
-                why = 'an assertion failed: ' + check.group(1)
+            said = said[-1].strip() if said else ''  # anything else is what the program itself printed last
+            check = re.search(r"Assertion (?:[`'](.*?)' failed|failed: (?:\((.*)\), function|(.*), file))", said)
+            known = re.search(r'(delete was used .*|free\(\): .*|double free.*|malloc.*: .*|corrupted .*|munmap_chunk.*|pure virtual .*|\*\*\* .* \*\*\*.*)', said, re.I)
+            why = 'an assertion failed: ' + next(g for g in check.groups() if g is not None) if check else known.group(1) if known else ''
             self.exception = 'Aborted' + (': ' + shorten(why, 300) if why else '')
         else:
             self.exception = SIGNALS.get(name, name)
@@ -1271,8 +1405,14 @@ class Tracer:
 
     # -------------------------------------------------------------- snapshots
 
-    def look(self):
-        """Everything the running calls can see now."""
+    floor = None  # stack memory below this belonged to calls that have ended
+
+    def look(self, ending=False):
+        """Everything the running calls can see now. `ending`: the newest one has already given its memory back."""
+        self.floor = None
+        if not ending and self.calls:  # a function that calls no others may keep its variables below the stack pointer
+            last = self.calls[-1]
+            self.floor = min([self.stack_pointer()] + [last.fp + v.offset for v in self.variables.get(last.pc, ()) if not v.static])
         self.memory.update()
         self.queue = []
         self.places = None
@@ -1334,7 +1474,8 @@ class Tracer:
                 continue  # argc and argv
             data = self.d.read(at, v.type.size) if v.type.size else b'?'
             if data:
-                items.append('{"name":%s,"type":%s,"v":%s}' % (quote(v.name), quote(v.type.name), self.value(v.type, data, 0, at)))
+                it = self.pointer(v.type.target, struct.unpack('<Q', data)[0], True) if v.name == 'this' else self.value(v.type, data, 0, at)
+                items.append('{"name":%s,"type":%s,"v":%s}' % (quote(v.name), quote(v.type.name), it))
         label = call.fn.label
         if self.job.get('test') and re.match(r'TestBody$|lens_', label):
             label = 'test ' + self.job['test']
@@ -1369,6 +1510,10 @@ class Tracer:
         if not self.calls or not low <= address < self.stack_top:
             return None
         return next((c for c in reversed(self.calls) if address <= c.fp), self.calls[0])
+
+    def is_over(self, address):
+        """Is this stack memory of a call that has ended?"""
+        return self.floor is not None and self.floor - (1 << 20 if self.d.windows else 1 << 23) < address < self.floor
 
     def refer(self, t, address):
         """A value that points at an object, which the heap section then describes."""
@@ -1413,7 +1558,13 @@ class Tracer:
             at = struct.unpack_from('<Q', data, off)[0]
             if at in self.messages and t.target.kind == 'class':
                 return self.refer(t.target, at)
-            inner = self.d.read(at, t.target.size) if t.target.size else None
+            if not t.target.size:
+                return plain(t.target.name)  # a stream: nothing to see inside
+            if self.is_over(at):
+                return plain('dangling (its call has ended)')
+            if self.memory.is_deleted(at) and not self.memory.block(at):
+                return plain('dangling (deleted)')
+            inner = self.d.read(at, t.target.size)
             return self.value(t.target, inner, 0, at) if inner else plain('invalid reference')
         if kind == 'array':
             if t.target.kind == 'char':
@@ -1436,9 +1587,14 @@ class Tracer:
             if found and found[1].kind != 'ptr':
                 inner = found[1].first_pointer()
                 found = (found[0] + inner[0], inner[1]) if inner else None
+            if found and std == 'weak_ptr' and self.expired(t, data, off):
+                return plain('expired')
             if found:
                 return self.pointer(found[1].target, struct.unpack_from('<Q', data, off + found[0])[0])
-        if std == 'iterator':
+        if std.endswith('iterator'):
+            node = self.node_iterator(t, data, off)
+            if node:
+                return node
             found = t.first_pointer()
             if found and found[1].target.kind != 'class' or found and not found[1].target.is_std:
                 return self.pointer(found[1].target, struct.unpack_from('<Q', data, off + found[0])[0])
@@ -1460,6 +1616,34 @@ class Tracer:
             if text:
                 return plain(text)
         return self.refer(t, address)
+
+    def expired(self, t, data, off):
+        """Has a weak_ptr's object been deleted? Its memory may still be there."""
+        owners = t.find('_M_pi', '__cntrl_')
+        at = struct.unpack_from('<Q', data, off + owners[0])[0] if owners else 0
+        raw = self.d.read(at + PTR, PTR) if at else None  # libstdc++ counts the owners in an int, libc++ the ones after the first in a long
+        return raw is not None and (struct.unpack_from('<i', raw)[0] <= 0 if t.find('_M_pi') else struct.unpack('<q', raw)[0] < 0)
+
+    def node_iterator(self, t, data, off):
+        """What an iterator of a list, map or set is at (libstdc++)."""
+        node = t.find('_M_node', '_M_cur')
+        if not node or not t.targs or node[1].kind != 'ptr' or not node[1].target.is_std:
+            return None
+        kind, item = node[1].target.name, t.targs[0]
+        size = next((n for word, n in (('Rb_tree', 4), ('List_node', 2), ('Hash_node', 1), ('Fwd_list', 1)) if word in kind), None)
+        if size is None:
+            return None
+        at = struct.unpack_from('<Q', data, off + node[0])[0]
+        if at and not self.memory.block(at) and self.memory.is_deleted(at):
+            return plain('dangling (deleted)')
+        if not self.memory.block(at):
+            return plain('the end')
+        at += -(-size * PTR // item.align()) * item.align()
+        raw = self.d.read(at, item.size)
+        value = json.loads(self.value(item, raw, 0, at, True)) if raw else None
+        if value is None or value['k'] == 'r':
+            return json.dumps(value) if value else None
+        return plain('at ' + (json.dumps(value['v'], ensure_ascii=False) if value['k'] == 's' else value['v']))
 
     def small(self, t, data, off):
         """A pair or tuple of simple values, in one piece: (2, 5)."""
@@ -1518,7 +1702,8 @@ class Tracer:
             address += size
         return out.decode('utf-8', 'replace') + '…'
 
-    def pointer(self, target, address):
+    def pointer(self, target, address, one=False):
+        """`one`: it's known to point at one object (this), not at the first of several."""
         if not address:
             return plain('nullptr')
         if target.kind == 'func':
@@ -1528,26 +1713,38 @@ class Tracer:
         block = self.memory.block(address)
         if not block and self.memory.is_deleted(address):
             return plain('dangling (deleted)')
+        if not block and self.is_over(address):
+            return plain('dangling (its call has ended)')
         if target.kind == 'char' and not block or target.kind == 'char' and block[3]:
             text = self.c_string(address)
             return plain('invalid pointer') if text is None else '{"k":"s","v":%s}' % quote(text)
         if target.kind == 'void' or not target.size:
             return plain('0x%x' % address)
-        name = self.name_at(address, target)
+        name = None if one else self.name_at(address, target)
         if name is not None:
             return name
         if self.d.read(address, target.size) is None:
             return plain('invalid pointer')
-        if block and target.size and (block[3] or block[1] >= 2 * target.size) and not self.table_type(target, address):
-            start = block[0] + (block[1] % target.size if target.kind == 'class' else 0)  # new[] of objects may keep their count in front
+        real = self.table_type(target, address)
+        if block and block[3] and not one and (not real or real[0].name == target.name):  # made with new[]
+            start = block[0] + self.count_before(block, target)
             many = T('array', target.name + '[]', block[1] - (start - block[0]), target, (block[1] - (start - block[0])) // target.size)
             if address == start:
                 return self.refer(many, start)
-            return plain('to [%d]' % ((address - start) // target.size))
-        real = self.table_type(target, address)
+            if target.kind != 'class':
+                return plain('to [%d]' % ((address - start) // target.size))
         if real:
             return self.refer(real[0], address + real[1])
         return self.refer(target, address)
+
+    def count_before(self, block, t):
+        """new[] of objects with a destructor keeps how many there are in front of them: the bytes that takes."""
+        if t.kind == 'class':
+            for size in (PTR, 2 * PTR):
+                raw = self.d.read(block[0] + size - PTR, PTR)
+                if raw and struct.unpack('<Q', raw)[0] * t.size + size == block[1]:
+                    return size
+        return 0
 
     def table_type(self, t, address):
         """For a class with virtual functions, the object's real class: a Shape* can point at a Circle."""
@@ -1574,18 +1771,18 @@ class Tracer:
             groups = [self.visible(c) for c in reversed(self.calls)]
             named = [(v.name, v.type, at) for g in groups for v, at in g] + [(n.rpartition('::')[2], t, a) for n, t, a in self.globals]
             for name, t, at in named:
-                if t.kind == 'array':
-                    self.places.append((at, at + t.size, t.target, name, t))
-                elif t.std in ('vector', 'array') and t.targs:
-                    data = self.d.read(at, t.size)
-                    try:
-                        begin, count = self.sequence(t, data, 0, at)
-                    except BROKEN:
-                        continue
-                    if count:
-                        self.places.append((begin, begin + count * t.targs[0].size, t.targs[0], name, None))
-                elif t.kind not in ('ref', 'class'):
+                if t.kind not in ('ref', 'class', 'array'):
                     self.places.append((at, at + t.size, None, name, None))
+                dot = '.'
+                if t.kind == 'ref' or t.kind == 'ptr' and t.target.kind == 'class':
+                    raw, dot = self.d.read(at, PTR), '.' if t.kind == 'ref' else '->'
+                    t, at = t.target, struct.unpack('<Q', raw)[0] if raw else 0
+                    if t.kind not in ('class', 'array') or t.std and dot == '->' or not at or self.is_over(at):
+                        continue
+                self.add_row(name, t, at)
+                if t.kind == 'class' and not t.is_std:  # the arrays and vectors in an object
+                    for field, off, ft, _ in self.own_fields(t):
+                        self.add_row(field if name == 'this' else name + dot + field, ft, at + off)
         for begin, end, item, name, whole in self.places:
             if begin <= address < end:
                 if item is None:
@@ -1600,9 +1797,22 @@ class Tracer:
                     item = item.target
                     name += '[%d]' % ((address - begin) // item.size)
                 return plain('&' + name)
-            if address == end and item is not None and item.kind != 'class':
+            if address == end and item is not None and (item.kind != 'class' or whole is None):
                 return plain('the end of ' + name)
         return None
+
+    def add_row(self, name, t, at):
+        """Remembers where the cells of an array or vector are, for name_at."""
+        if t.kind == 'array':
+            self.places.append((at, at + t.size, t.target, name, t))
+        elif t.std in ('vector', 'array') and t.targs and t.targs[0].size:
+            data = self.d.read(at, t.size)
+            try:
+                begin, count = self.sequence(t, data, 0, at)
+            except BROKEN:
+                return
+            if begin and not (t.std == 'vector' and t.targs[0].kind == 'bool'):
+                self.places.append((begin, begin + count * t.targs[0].size, t.targs[0], name, None))
 
     # -------------------------------------------------------------- objects
 
@@ -1625,16 +1835,64 @@ class Tracer:
 
     def find_leaks(self, heap):
         """Objects made with new that nothing points at any more, and that nothing can delete."""
+        lost = {}
         for number, (t, address, serial) in list(self.shown.items()):
             block = self.memory.blocks.get(address)
             if not block or block[1] != serial:
                 del self.shown[number]
-            elif number not in heap and len(heap) < MAX_OBJECTS and t.std == '':
+            elif number not in heap and t.std == '':
+                lost[number] = (t, address, serial)
+        # Not in the picture doesn't mean lost: a lambda, a long list or a half-finished statement can still have it.
+        unsure = {address for _, address, serial in lost.values() if serial not in self.leaked}
+        found = self.pointed_at(unsure) if unsure else ()
+        self.leaked.update(serial for _, address, serial in lost.values() if address not in found)
+        for number, (t, address, serial) in lost.items():
+            if serial in self.leaked and number not in heap and len(heap) < MAX_OBJECTS:
                 data = self.d.read(address, min(t.size, 1 << 16))
                 self.queue = []
                 if data:
                     heap[number] = self.describe(t, data, 0, address)[:-1] + ',"place":"leaked"}'
                     self.describe_queue(heap)
+
+    def pointed_at(self, wanted):
+        """Which of these blocks something in memory points into: the stack, global variables, or a block that is itself in use."""
+        if self.scanning > 0.5 or not self.data:
+            return wanted  # it would take too long: better not to say "leaked" than to say it wrongly
+        began = time.monotonic()
+        d, memory = self.d, self.memory
+        raw = [self.live_stack()] + [d.read(a, b - a) for a, b in self.data if b - a < 1 << 22]
+        if len(self.calls) > 1:  # in the middle of a statement of the calls below, with values in registers
+            names = ['x%d' % i for i in range(19, 29)] if d.arm else ['rbx', 'r12', 'r13', 'r14', 'r15'] + (['rsi', 'rdi'] if d.windows else [])
+            raw.append(b''.join(d.register(n).to_bytes(8, 'little') for n in names))
+        left, seen = set(wanted), set()
+        low, high = memory.starts[0], memory.starts[-1] + memory.blocks[memory.starts[-1]][0] + 1
+        while raw and left and time.monotonic() - began < 0.1:
+            data = raw.pop()
+            if not data:
+                continue
+            for word in {w for w in memoryview(data[:len(data) // 8 * 8]).cast('Q') if low <= w < high}:
+                block = memory.block(word)
+                if block and block[0] not in seen:
+                    seen.add(block[0])
+                    left.discard(block[0])
+                    raw.append(d.read(block[0], min(block[1], 1 << 22)))
+        self.scanning += time.monotonic() - began
+        return wanted - left if not raw or not left else wanted
+
+    def live_stack(self):
+        """The stack's bytes, without what's left of variables whose block has ended."""
+        start = min(self.stack_pointer(), self.floor or self.stack_pointer())
+        data = self.d.read(start, min(max(self.stack_start - start, 0), 1 << 22))
+        if data is None:
+            return b''
+        data, call = bytearray(data), self.calls[-1]
+        known = {(v.block, v.name, v.line): v for pc, _ in call.fn.lines for v in self.variables.get(pc, ()) if not v.static and not v.each_call}
+        kept = [(call.fp + v.offset, v.type.size) for key, v in known.items() if key in call.live]
+        for key, v in known.items():
+            at, size = call.fp + v.offset, v.type.size
+            if key not in call.live and not any(at < a + n and a < at + size for a, n in kept) and 0 <= at - start and at - start + size <= len(data):
+                data[at - start:at - start + size] = bytes(size)
+        return data
 
     def described(self, kind, name, size, values, role=None, place=''):
         return '{"kind":"%s",%s"type":%s,"len":%d,"items":[%s]%s}' % (kind, '"role":"%s",' % role if role else '', quote(name), size, ','.join(values), place)
@@ -1642,7 +1900,9 @@ class Tracer:
     def place(self, address):
         if self.memory.block(address):
             return ''
-        return ',"place":"stack"' if self.on_stack(address) else ',"place":"static"'
+        if self.on_stack(address):
+            return ',"place":"stack"'
+        return ',"place":"static"' if any(a <= address < b for a, b in self.own_memory) else ''  # from malloc
 
     def describe(self, t, data, off, address):
         place = self.place(address)
@@ -1679,7 +1939,7 @@ class Tracer:
                     raw = self.d.read(n, gap + val.size)
                     entries.append('{"k":%s,"v":%s}' % (self.value(key, raw, 0, n, True), self.value(val, raw, gap, n + gap, True)))
                 return '{"kind":"map","type":%s,"len":%d,"entries":[%s]%s}' % (quote(t.name), size, ','.join(entries), place)
-            members = [(n, o, ft, None) for n, o, ft in self.members(t)] if std in ('pair', 'tuple') else self.own_fields(t)
+            members = [(n, o, ft, None) for n, o, ft in self.members(t)] if std in ('pair', 'tuple') else self.own_fields(t, 0, address)
             items = ['{"name":%s,"type":%s,"v":%s}' % (quote(n), quote(self.link_type(ft)), self.field(ft, data, off + o, address + o, bits))
                      for n, o, ft, bits in members[:MAX_ITEMS]]
             return '{"kind":"object","type":%s,"fields":[%s]%s}' % (quote(t.name), ','.join(items), place)
@@ -1700,12 +1960,17 @@ class Tracer:
             return plain(str(whole))
         return self.value(t, data, off, address, True)
 
-    def own_fields(self, t, base=0):
-        """The fields of an object, those of its parent classes first."""
-        out = []
+    def own_fields(self, t, base=0, address=None, seen=None):
+        """The fields of an object, those of its parent classes first. `address` finds the parents it shares (virtual)."""
+        out, seen = [], set() if seen is None else seen
+        if address is not None and t.native is not None and any(n.startswith('_vptr') or b for n, _, _, b, _ in t.fields):
+            for ft, off in self.d.virtual_bases(t, address):
+                if ft.name not in seen and not ft.is_std:
+                    seen.add(ft.name)
+                    out += self.own_fields(ft, base + off, address + off, seen)
         for name, off, ft, is_base, bits in t.fields:
             if is_base:
-                out += self.own_fields(ft, base + off) if not ft.is_std else []
+                out += self.own_fields(ft, base + off, address + off if address else None, seen) if not ft.is_std else []
             elif not name.startswith('_vptr') and name:
                 out.append((name, base + off, ft, bits))
             elif not name and ft.kind == 'class':
@@ -1943,6 +2208,7 @@ class Tracer:
         return min(self.out_units, MAX_OUTPUT)
 
     lock = threading.Lock()
+    group = None  # its process group, if it has one of its own
 
     def finish(self):
         if not self.lock.acquire(blocking=False):
@@ -1957,6 +2223,11 @@ class Tracer:
         try:
             os.kill(self.d.pid, getattr(signal, 'SIGKILL', signal.SIGTERM))
         except (OSError, AttributeError):
+            pass
+        try:
+            if self.group:
+                os.killpg(self.group, signal.SIGKILL)  # and what the program started itself
+        except OSError:
             pass
         os._exit(0)
 

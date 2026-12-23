@@ -19,6 +19,7 @@
 import * as vscode from 'vscode';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 const MIN_JAVA = 25;
@@ -324,7 +325,8 @@ function findPythonProject(doc: vscode.TextDocument) {
 function findCppProject(doc: vscode.TextDocument) {
   const workspace = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath ?? null;
   const own = path.dirname(doc.uri.fsPath);
-  const above = own !== workspace && /^(src|source|app|tests?)$/i.test(path.basename(own)) ? path.dirname(own) : own;
+  let above = own !== workspace && /^(src|source|app|tests?)$/i.test(path.basename(own)) ? path.dirname(own) : own;
+  if (above === os.homedir()) above = own; // ~/src isn't one project
   const hasBuildFile = (dir: string) => {
     if (['Makefile', 'makefile', 'meson.build'].some((m) => fs.existsSync(path.join(dir, m)))) return true;
     try { // a subfolder's CMakeLists.txt doesn't name a project
