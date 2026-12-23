@@ -261,7 +261,8 @@ public final class CppRunner {
         String path = compiler.path;
         List<List<String>> candidates = new ArrayList<>();
         if (compiler.llvm) {
-            candidates.add(List.of(path.replaceFirst("clang\\+\\+([^/\\\\]*)$", "llvm-cov$1"), "gcov"));
+            String own = path.replaceFirst("clang\\+\\+([^/\\\\]*)$", "llvm-cov$1");
+            if (!own.equals(path)) candidates.add(List.of(own, "gcov")); // a Mac's g++ is Clang under another name
             if (MAC) candidates.add(List.of("xcrun", "llvm-cov", "gcov"));
             candidates.add(List.of("llvm-cov", "gcov"));
         } else {
