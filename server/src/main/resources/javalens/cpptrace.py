@@ -16,6 +16,7 @@ cpp/lens_runtime.cpp is compiled into the program: it sends its output to a file
 new and delete, which is how arrays get their length and deleted memory is recognized.
 """
 import bisect
+import functools
 import json
 import os
 import re
@@ -269,6 +270,7 @@ class Call:
 
 # ------------------------------------------------------------------ the debuggers
 
+@functools.lru_cache(None)
 def same_path(path):
     """One spelling for each file: Windows mixes / and \\, and capital and small letters."""
     return os.path.normcase(os.path.realpath(path))
@@ -1410,9 +1412,9 @@ class Tracer:
     def look(self, ending=False):
         """Everything the running calls can see now. `ending`: the newest one has already given its memory back."""
         self.floor = None
-        if not ending and self.calls:  # a function that calls no others may keep its variables below the stack pointer
+        if self.calls:  # a function that calls no others may keep its variables below the stack pointer
             last = self.calls[-1]
-            self.floor = min([self.stack_pointer()] + [last.fp + v.offset for v in self.variables.get(last.pc, ()) if not v.static])
+            self.floor = min([last.fp if ending else self.stack_pointer()] + [last.fp + v.offset for v in self.variables.get(last.pc, ()) if not v.static])
         self.memory.update()
         self.queue = []
         self.places = None
