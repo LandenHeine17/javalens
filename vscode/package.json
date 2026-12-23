@@ -2,7 +2,7 @@
   "name": "javalens",
   "displayName": "JavaLens",
   "description": "See your Java, Python or C++ program run step by step: the call stack, objects in memory, recursion, classes, logic and Big-O growth, beside your code.",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "publisher": "JavaLens",
   "license": "MIT",
   "repository": {
