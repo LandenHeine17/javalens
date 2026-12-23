@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pytrace import MAX_DEPTH, MAX_FRAMES, MAX_ITEMS, MAX_OBJECTS, MAX_OUTPUT, MAX_STEPS, describe_database, plain, quote, shorten  # noqa: E402
 
 PTR = 8  # only 64-bit programs
-END_OF_BLOCK = re.compile(r'\}[\s)\]},;]*')
+END_OF_BLOCK = re.compile(r'\}(\s*else\s*\{?|[\s)\]},;]*)')
 LOG_SIZE = 24 << 20  # lens_log in lens_runtime.cpp
 # What reading an object goes wrong with when it isn't filled in yet, or has a layout this doesn't know.
 BROKEN = (struct.error, TypeError, IndexError, StopIteration, AttributeError, KeyError, ZeroDivisionError)
@@ -611,9 +611,11 @@ class Lldb:
             for entry in cu:
                 spec = entry.GetFileSpec()
                 path = by_path.get(same_path(os.path.join(spec.GetDirectory() or '', spec.GetFilename() or '')))
-                if path and entry.GetLine():
-                    address = entry.GetStartAddress()
-                    lines.setdefault(address.GetLoadAddress(self.target), (path, entry.GetLine(), address))
+                address = entry.GetStartAddress()
+                at = address.GetLoadAddress(self.target)
+                # The last entry of a file only marks where its code ends, which can be where another file's starts.
+                if path and entry.GetLine() and entry.GetEndAddress().GetLoadAddress(self.target) != at:
+                    lines.setdefault(at, (path, entry.GetLine(), address))
         out = {}
         for pc in sorted(lines):
             path, line, address = lines[pc]
@@ -960,8 +962,11 @@ class Tracer:
                 line = fn.line_of(start)
                 if to > fn.low and line == fn.line_of(to) and re.search(r'\b(for|while|do)\b.*[;}]\s*(//.*|/\*.*)?$', self.text(fn, line)):
                     loops.setdefault(line, []).append(to)
+            rest = [l for a, l in fn.lines if a != fn.low]
+            again = fn.constructor and rest[:1] == [fn.first] and next((i for i, l in enumerate(rest) if l != fn.first), None)
+            again = again and fn.first in rest[again:]  # Clang: first "int size = 0;" above it, then the constructor's own line
             for pc, line in fn.lines:
-                if pc == fn.low:
+                if pc == fn.low or again and before is None and line == fn.first:
                     continue  # setting up the call: its parameters aren't in place yet
                 if line == fn.first and fn.last > fn.first and not fn.constructor and pc != fn.lines[-1][0]:
                     continue  # the rest of "int main() {"
