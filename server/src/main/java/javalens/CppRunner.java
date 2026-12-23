@@ -227,18 +227,15 @@ public final class CppRunner {
         }
         List<String> cmd = gcov(compiler);
         if (cmd == null) return Api.serverMessage(compiler.llvm ? "Counting lines needs llvm-cov, from the package that is usually called llvm." : "Counting lines needs gcov, which normally comes with the compiler. " + HOW_TO_INSTALL);
-        Path reports = Files.createDirectory(dir.resolve("gcov"));
+        for (Path p : build.list(".gcov")) Files.delete(p);
         cmd = new ArrayList<>(cmd);
-        cmd.add("-o");
-        cmd.add(build.dir.toString());
+        cmd.addAll(List.of("-p", "-o", build.dir.toString())); // -p: files of the same name in two folders get a report each
         for (Path p : build.list(".gcda")) cmd.add(p.toString());
-        try (Child process = new Child(tool(cmd, reports, dir.resolve("gcov.txt")))) {
+        try (Child process = new Child(tool(cmd, build.dir, dir.resolve("gcov.txt")))) {
             process.waitFor(20_000, null);
         }
         long total = 0;
-        try (var found = Files.list(reports)) {
-            for (Path report : found.toList()) total += linesRun(Files.readString(report, StandardCharsets.ISO_8859_1), build);
-        }
+        for (Path report : build.list(".gcov")) total += linesRun(Files.readString(report, StandardCharsets.ISO_8859_1), build);
         return "{\"ok\":true,\"end\":\"" + (Files.exists(late) ? "timeout" : "finished") + "\",\"count\":" + total + "}";
     }
 
@@ -247,7 +244,8 @@ public final class CppRunner {
     /** Adds up one gcov report ("   12:    5:  code"), if it's about one of the program's own files. */
     static long linesRun(String report, Build build) {
         Matcher source = Pattern.compile("(?m)^\\s*-:\\s*0:Source:(.*)$").matcher(report);
-        if (!source.find() || build != null && build.relative(source.group(1).strip()) == null) return 0;
+        // Clang names files from the folder it ran in, which is the build's.
+        if (!source.find() || build != null && build.relative(build.dir.resolve(source.group(1).strip()).toString()) == null) return 0;
         long total = 0;
         Set<String> seen = new LinkedHashSet<>();
         for (String line : report.split("\n")) { // a template is listed again for each type it's used with: count the total only
