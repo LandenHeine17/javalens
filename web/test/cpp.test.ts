@@ -164,6 +164,7 @@ test('small readings of C++ source', () => {
   assert.equal(parseVary(source('BigO'))!.substitute(3).includes('int n = 3; // @vary'), true);
   assert.equal(parseVary('#define N 8 // @vary 1..20')!.substitute(5), '#define N 5 // @vary 1..20');
   assert.equal(parseVary('const int N{8}; // @vary 1..20')!.substitute(5), 'const int N{5}; // @vary 1..20');
+  assert.equal(parseVary('int n = 8; // @vary 1..20\r\nx')!.substitute(5), 'int n = 5; // @vary 1..20\r\nx'); // Windows line endings
   assert.ok(indexVariableNames('for (std::size_t at = 0; at < n; at++) {}').has('at'));
   assert.equal(forAnalysis('if (v.at(i) > this->w.at(j + 1))', 'cpp'), 'if (v[i] > this->w[j + 1])');
   assert.equal(forAnalysis('int nums[N]; return nums[i];', 'cpp'), 'int nums[]; return nums[i];');

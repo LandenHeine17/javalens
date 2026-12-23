@@ -166,12 +166,12 @@ export interface Vary {
   substitute: (n: number) => string; // the whole program with the value replaced
 }
 
-/** Finds a line like `int n = 8; // @vary 1..20`, in Python `n = 8  # @vary 1..20`, or C++'s `#define N 8 // @vary 1..20`. */
+/** Finds a line (which may end with Windows's \r) like `int n = 8; // @vary 1..20`, in Python `n = 8  # @vary 1..20`, or C++'s `#define N 8 // @vary 1..20`. */
 export function parseVary(code: string): Vary | null {
   const lines = code.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(.*?\b(\w+)\s*(?:(?::\s*\w+\s*)?=|[{(])\s*)(-?\d+)(\s*(?:[})]?\s*;.*\/\/|#)\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/)
-      ?? lines[i].match(/^(\s*#\s*define\s+(\w+)\s+)(-?\d+)(\s*\/\/\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+).*)$/);
+    const m = lines[i].match(/^(.*?\b(\w+)\s*(?:(?::\s*\w+\s*)?=|[{(])\s*)(-?\d+)(\s*(?:[})]?\s*;.*\/\/|#)\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+)[^]*)$/)
+      ?? lines[i].match(/^(\s*#\s*define\s+(\w+)\s+)(-?\d+)(\s*\/\/\s*@vary\s+(-?\d+)\s*\.\.\s*(-?\d+)[^]*)$/);
     if (!m) continue;
     const [, before, name, , after, from, to] = m;
     return {

@@ -217,7 +217,7 @@ public final class CppRunner {
             if (!process.waitFor(COUNT_SECONDS * 1000 + 3000, null)) return "{\"ok\":true,\"end\":\"timeout\",\"count\":0}";
         }
         List<String> cmd = gcov(compiler);
-        if (cmd == null) return Api.serverMessage("Counting lines needs gcov, which normally comes with the compiler. " + HOW_TO_INSTALL);
+        if (cmd == null) return Api.serverMessage(compiler.llvm ? "Counting lines needs llvm-cov, from the package that is usually called llvm." : "Counting lines needs gcov, which normally comes with the compiler. " + HOW_TO_INSTALL);
         Path reports = Files.createDirectory(dir.resolve("gcov"));
         cmd = new ArrayList<>(cmd);
         cmd.add("-o");
@@ -476,7 +476,7 @@ public final class CppRunner {
             Files.writeString(file, e.getValue());
         }
         Path parts = home().resolve("parts");
-        List<String> flags = new ArrayList<>(List.of("-g", "-O0", "-std=" + standard(program), "-fno-omit-frame-pointer", "-fmax-errors=30"));
+        List<String> flags = new ArrayList<>(List.of("-g", "-O0", "-std=" + standard(program), "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fmax-errors=30"));
         // Clang: describe the library's types in full. GCC: count a tab as one column, like the editor.
         flags.add(compiler.llvm ? "-fstandalone-debug" : "-ftabstop=1");
         if (count) flags.addAll(List.of("--coverage", "-DLENS_COUNT"));
@@ -673,7 +673,7 @@ public final class CppRunner {
     private static final class Messages {
         private static final Pattern MESSAGE = Pattern.compile("^(.+?):(\\d+):(\\d+): (fatal error|error|warning): (.*)$");
         // Where a mistake inside the library comes from: the program's line is in one of these, before or after it.
-        private static final Pattern FROM = Pattern.compile("^(?:.*from )?(\\S.*?):(\\d+)(?::(\\d+))?[:,]?\\s*(?:required from.*|note: (?:in instantiation|required).*|)$");
+        private static final Pattern FROM = Pattern.compile("^(\\S.*?):(\\d+)(?::(\\d+))?:\\s*(?:required from|note: (?:in instantiation|required)|recursively required).*$");
         private final Build build;
         private final Set<String> out = new LinkedHashSet<>();
         private final boolean bytes; // Clang counts columns in bytes; GCC and the editor in characters
@@ -703,7 +703,7 @@ public final class CppRunner {
                     continue;
                 }
                 Matcher f = FROM.matcher(line);
-                String rel = f.matches() ? build.relative(f.group(1).replaceFirst("^In file included from ", "").strip()) : null;
+                String rel = f.matches() ? build.relative(f.group(1)) : null;
                 if (rel == null) continue;
                 from = new String[] {rel, f.group(2), f.group(3) == null ? "1" : f.group(3)};
                 if (waiting != null) {
