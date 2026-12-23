@@ -1,7 +1,7 @@
 {
   "name": "javalens",
   "displayName": "JavaLens",
-  "description": "See your Java or Python program run step by step: the call stack, objects in memory, recursion, classes, logic and Big-O growth, beside your code.",
+  "description": "See your Java, Python or C++ program run step by step: the call stack, objects in memory, recursion, classes, logic and Big-O growth, beside your code.",
   "version": "1.5.0",
   "publisher": "JavaLens",
   "license": "MIT",
@@ -21,6 +21,7 @@
   "keywords": [
     "java",
     "python",
+    "c++",
     "visualizer",
     "teaching",
     "memory",
@@ -41,14 +42,14 @@
       "editor/title": [
         {
           "command": "javalens.visualize",
-          "when": "resourceLangId == java || resourceLangId == python",
+          "when": "resourceLangId == java || resourceLangId == python || resourceLangId == cpp",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "javalens.visualize",
-          "when": "editorLangId == java || editorLangId == python"
+          "when": "editorLangId == java || editorLangId == python || editorLangId == cpp"
         }
       ]
     },
@@ -65,6 +66,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "The Python (3.8 or newer) that runs Python programs: the full path of the program, e.g. `/usr/bin/python3`. Leave empty to use the one picked in the Python extension, the project's `.venv`, or the `python3` on your PATH."
+        },
+        "javalens.cppCompiler": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The compiler for C++ programs: the full path of `g++` or `clang++`, e.g. `/usr/bin/g++` or `C:\\msys64\\ucrt64\\bin\\g++.exe`. Leave empty to use the one on your PATH. The debugger (`gdb` or `lldb`) is looked for next to it and on your PATH."
         },
         "javalens.showCompileErrors": {
           "type": "boolean",

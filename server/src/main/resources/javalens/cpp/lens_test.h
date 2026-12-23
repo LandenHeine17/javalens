@@ -192,7 +192,7 @@ inline void InitGoogleTest() {}
     struct suite##_##name##_Test : parent {                                                         \
         void TestBody() override;                                                                   \
     };                                                                                              \
-    static int suite##_##name##_added = lens::add(#suite "." #name, [] {                            \
+    static int lens_added_##suite##_##name = lens::add(#suite "." #name, [] {                            \
         suite##_##name##_Test::SetUpTestSuite();                                                    \
         auto test = std::make_unique<suite##_##name##_Test>();                                      \
         test->lens_run();                                                                           \

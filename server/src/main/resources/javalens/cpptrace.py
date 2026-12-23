@@ -900,7 +900,7 @@ class Tracer:
             if address:
                 self.special[address] = handler
         d.set_breakpoints(sorted(set(self.at) | set(self.ends) | set(self.special)))
-        self.globals = [(n, t, a) for n, t, a in d.globals() if t.kind != 'func']
+        self.globals = [(n, t, a) for n, t, a in d.globals() if t.kind != 'func' and 'lens_' not in n]
         self.globals_size = [(a, a + max(1, t.size)) for _, t, a in self.globals]
         self.deadline = time.monotonic() + self.job['seconds']
         self.stack_top = d.register('sp' if d.arm else 'rsp') + (1 << 20)

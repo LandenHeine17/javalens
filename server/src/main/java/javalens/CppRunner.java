@@ -58,8 +58,11 @@ public final class CppRunner {
         return find("compiler", wanted, System.getenv("JAVALENS_CXX"), List.of("g++", "clang++", "c++"), CppRunner::asCompiler);
     }
 
-    static synchronized Tool debugger() {
-        return find("debugger", null, System.getenv("JAVALENS_DEBUGGER"), MAC ? List.of("lldb", "gdb") : List.of("gdb", "lldb"), CppRunner::asDebugger);
+    static synchronized Tool debugger(Tool compiler) {
+        List<String> names = new ArrayList<>(MAC ? List.of("lldb", "gdb") : List.of("gdb", "lldb"));
+        String nextTo = compiler == null ? null : new File(compiler.path).getParent(); // null: it's on the PATH, and so is its debugger
+        if (nextTo != null) for (String n : List.copyOf(names).reversed()) names.addFirst(nextTo + File.separator + n + (WINDOWS ? ".exe" : ""));
+        return find("debugger", null, System.getenv("JAVALENS_DEBUGGER"), names, CppRunner::asDebugger);
     }
 
     private interface Check { Tool apply(String path); }
@@ -68,7 +71,7 @@ public final class CppRunner {
         List<String> candidates = new ArrayList<>();
         if (wanted != null && !wanted.isBlank() && Path.of(wanted).isAbsolute()) candidates.add(wanted);
         if (set != null && !set.isBlank()) candidates.add(set);
-        String key = what + candidates;
+        String key = what + candidates + names;
         if (FOUND.containsKey(key)) return FOUND.get(key);
         // Apple's stand-ins for these programs open an "install the developer tools" window when they aren't there.
         if (!MAC || said(List.of("xcode-select", "-p")) != null) candidates.addAll(names);
@@ -138,10 +141,13 @@ public final class CppRunner {
     static String run(Map<String, String> req, List<Compiler.Source> others, Path workDir, boolean count) throws IOException, InterruptedException {
         Tool compiler = compiler(req.get("cxx"));
         if (compiler == null) return Api.serverMessage(NO_COMPILER);
-        Tool debugger = count ? null : debugger();
+        Tool debugger = count ? null : debugger(compiler);
         if (!count && debugger == null) return Api.serverMessage(NO_DEBUGGER);
 
         Program program = Program.of(req, others);
+        if (!isSource(program.units.get(0))) {
+            return compileReply("[" + diagnostic(1, 1, 2, "This is a header. Run the .cpp file that has main() in it: JavaLens finds the headers itself.", "error", null) + "]");
+        }
         Build build;
         try {
             build = build(program, compiler, count);
@@ -348,7 +354,7 @@ public final class CppRunner {
         }
 
         /** The project's file an #include means: next to the one including it, from the top, or anywhere by its end. */
-        private static String resolve(String include, String from, Set<String> files) {
+        static String resolve(String include, String from, Set<String> files) {
             int slash = from.lastIndexOf('/');
             String near = clean((slash < 0 ? "" : from.substring(0, slash + 1)) + include), top = clean(include);
             if (files.contains(near)) return near;
@@ -464,12 +470,10 @@ public final class CppRunner {
         build.src = Files.createDirectory(build.dir.resolve("src")).toRealPath();
         build.exe = build.dir.resolve(WINDOWS ? "program.exe" : "program");
         build.sources = program.files;
-        Set<String> folders = new LinkedHashSet<>(List.of(build.src.toString()));
         for (var e : program.files.entrySet()) {
             Path file = build.src.resolve(e.getKey());
             Files.createDirectories(file.getParent());
             Files.writeString(file, e.getValue());
-            if (!isSource(e.getKey())) folders.add(file.getParent().toString());
         }
         Path parts = home().resolve("parts");
         List<String> flags = new ArrayList<>(List.of("-g", "-O0", "-std=" + standard(program), "-fno-omit-frame-pointer", "-fmax-errors=30"));
@@ -481,8 +485,8 @@ public final class CppRunner {
         own.addAll(List.of("-Wall", "-Wno-unused", "-Wno-sign-compare", "-Wno-unknown-pragmas"));
         if (!WINDOWS) own.add("-fmacro-prefix-map=" + build.src + "/="); // assert() names the file, not where it was copied to
         own.add("-I" + parts.resolve("tests"));
-        for (String f : folders) own.add("-I" + f);
-        if (program.root != null && new File(program.root).isDirectory()) own.add("-I" + program.root); // files that aren't C++ source
+        for (String f : includeFolders(program.files)) own.addAll(List.of("-iquote", build.src.resolve(f).toString(), "-idirafter", build.src.resolve(f).toString()));
+        if (program.root != null && new File(program.root).isDirectory()) own.addAll(List.of("-iquote", program.root)); // files that aren't C++ source
 
         List<Path> helpers = new ArrayList<>(List.of(helper("lens_runtime", flags, compiler)));
         boolean ownMain = program.test == null && program.units.stream().anyMatch(u -> MAIN.matcher(program.files.get(u)).find());
@@ -497,12 +501,33 @@ public final class CppRunner {
         Messages messages = new Messages(build, compiler.llvm);
         List<Path> objects = compileAll(program.units, 0, own, build, compiler, messages);
         String missing = link(objects, helpers, program, build, compiler, count);
-        if (missing != null && !program.spare.isEmpty()) {
-            objects.addAll(compileAll(program.spare, objects.size(), own, build, compiler, messages));
+        List<String> spare = new ArrayList<>(program.spare);
+        while (missing != null) { // the project's other files that mention what's missing
+            List<Pattern> names = missingNames(missing).stream().map(n -> Pattern.compile("\\b" + Pattern.quote(simpleName(n)) + "\\b")).toList();
+            List<String> useful = spare.stream().filter(f -> names.stream().anyMatch(n -> n.matcher(program.files.get(f)).find())).toList();
+            if (useful.isEmpty()) break;
+            spare.removeAll(useful);
+            objects.addAll(compileAll(useful, objects.size(), own, build, compiler, messages));
             missing = link(objects, helpers, program, build, compiler, count);
         }
         if (missing != null) throw new Refused(compileReply(linkProblem(missing, program, ownMain)));
         build.warnings = messages.json();
+    }
+
+    /**
+     * The folders the program's #includes start from: the project's own, and include/ when a file asks for
+     * "demo/stack.h" and the project has include/demo/stack.h (a build file would say so).
+     */
+    static Set<String> includeFolders(Map<String, String> files) {
+        Set<String> folders = new LinkedHashSet<>(List.of(""));
+        files.forEach((path, code) -> {
+            Matcher m = INCLUDE.matcher(code);
+            while (m.find()) {
+                String header = Program.resolve(m.group(2), path, files.keySet());
+                if (header != null && header.endsWith("/" + m.group(2))) folders.add(header.substring(0, header.length() - m.group(2).length() - 1));
+            }
+        });
+        return folders;
     }
 
     /** C++20, or C++23 for a program that uses one of its headers. */
@@ -598,10 +623,20 @@ public final class CppRunner {
 
     private static final Pattern UNDEFINED = Pattern.compile("undefined reference to [`'](.*?)'(?:\\s|$)|^\\s*\"(.*)\", referenced from|undefined symbol: (.*)", Pattern.MULTILINE);
 
-    private static String linkProblem(String said, Program program, boolean ownMain) {
+    /** What the linker didn't find: "Stack::push(int)", "vtable for Shape"... */
+    private static Set<String> missingNames(String said) {
         Set<String> names = new LinkedHashSet<>();
         Matcher m = UNDEFINED.matcher(said);
         while (m.find()) names.add(m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3));
+        return names;
+    }
+
+    private static String simpleName(String name) {
+        return name.replaceFirst("[(\\[].*", "").replaceFirst(".*[: ~]", "");
+    }
+
+    private static String linkProblem(String said, Program program, boolean ownMain) {
+        Set<String> names = missingNames(said);
         String text;
         if (!ownMain && !program.tests || names.contains("main") || names.contains("_main") || names.contains("WinMain")) {
             text = "This program has no main() function to start from.";
@@ -614,7 +649,7 @@ public final class CppRunner {
                     : "The program couldn't be put together: " + said.strip().substring(0, Math.min(500, said.strip().length()));
         }
         int line = 1; // where the first missing name is used, or main's file if that isn't clear
-        String name = names.isEmpty() ? "" : names.iterator().next().replaceFirst("\\(.*", "").replaceFirst(".*::", "");
+        String name = names.isEmpty() ? "" : simpleName(names.iterator().next());
         String[] lines = program.files.get(program.main).split("\n", -1);
         for (int i = 0; i < lines.length && !name.isEmpty(); i++) {
             if (Pattern.compile("\\b" + Pattern.quote(name) + "\\b").matcher(lines[i]).find()) {

@@ -41,8 +41,29 @@ jobs:
             echo "VERSION=$(grep '^version=' gradle.properties | cut -d= -f2)" >> "$GITHUB_ENV"
           fi
 
+      # The C++ tests compile and debug real programs, with what each system's users have.
+      - name: C++ compiler and debugger (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++ gdb libsqlite3-dev
+
+      - name: C++ compiler and debugger (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gdb mingw-w64-ucrt-x86_64-sqlite3
+          echo 'JAVALENS_CXX=C:\msys64\ucrt64\bin\g++.exe' >> "$GITHUB_ENV"
+
+      - name: Allow debugging (macOS)
+        if: runner.os == 'macOS'
+        run: sudo DevToolsSecurity -enable
+
       - name: Test
         run: ./gradlew test
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports-${{ runner.os }}
+          path: build/reports/tests
 
       # Windows installers (.msi) need the WiX toolset.
       - name: Install WiX (Windows)
@@ -109,6 +130,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: javalens-*
           merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
@@ -124,11 +146,11 @@ jobs:
             | macOS (Apple Silicon) | `JavaLens-*.dmg` | `JavaLens-*-macos-portable.zip` |
             | Linux | `javalens_*.deb` | `JavaLens-*-linux-portable.tar.gz` |
 
-            Java is included; nothing else to install.
+            Java is included; nothing else to install for Java programs. Python programs need Python 3.8 or newer, and C++ programs a compiler and a debugger (g++ and gdb, or Xcode's command line tools): see the [README](https://github.com/${{ github.repository }}#readme).
 
             **VS Code, VSCodium or Cursor extension:** search for **JavaLens** in the editor's Extensions view and install it; it updates itself.
             (Or download `javalens-*.vsix` and run *Extensions: Install from VSIX...*.)
-            Open a `.java` file and click the eye button in the editor's title bar. The extension needs a **JDK 25** installed.
+            Open a `.java`, `.py` or `.cpp` file and click the eye button in the editor's title bar. The extension needs a **JDK 25** installed.
 
             **First launch:** the app isn't code-signed, so:
             - **Windows:** "Windows protected your PC" → *More info* → *Run anyway*

@@ -2,12 +2,12 @@
 //
 // "JavaLens: Visualize" starts the bundled JavaLens server (server/javalens.jar, run with the user's
 // JDK 25) and opens a panel beside the editor. The panel shows the JavaLens page in VS Code mode
-// (?host=vscode), inside an iframe. Messages flow:
-// Python programs work the same way; the server runs them with the user's Python, and the message also has
-// root (the real folder the paths are relative to) and python (the interpreter picked in the editor).
+// (?host=vscode), inside an iframe. Python and C++ programs work the same way; the server runs them with
+// the user's Python or C++ compiler, and the 'code' message also has root (the real folder the paths are
+// relative to) and python or cxx (the interpreter or compiler to use). Messages flow:
 //
-//   extension -> page   { type: 'code', code,         the main .java file, on open and on every edit,
-//                         mainPath, files,            plus the rest of its project (every .java file
+//   extension -> page   { type: 'code', code,         the main file, on open and on every edit,
+//                         mainPath, files,            plus the rest of its project (every source file
 //                         classpath, workDir }        under its source roots, e.g. src/ and test/), so
 //                                                     imports work; the project's jars (lib/*.jar) and
 //                                                     its folder, where the program runs to find data files
@@ -30,7 +30,7 @@ interface Server {
 }
 let server: Server | null = null;
 let panel: vscode.WebviewPanel | null = null;
-let boundDoc: vscode.TextDocument | null = null; // the .java file the panel runs (its main, or one of its tests)
+let boundDoc: vscode.TextDocument | null = null; // the file the panel runs (its main, or one of its tests)
 let sourceRoot: string | null = null; // the folder its package starts in, e.g. .../src
 let sourceRoots: string[] = []; // sourceRoot first, then the project's other ones, e.g. .../test
 let projectDir: string | null = null; // the folder the program runs in (holds data/, lib/, .classpath)
@@ -43,8 +43,11 @@ const MAX_FILES = 300;
 const MAX_DIRS = 1000;
 const SKIP_DIRS = new Set(['bin', 'out', 'build', 'target', 'node_modules', '.git', '.gradle', '.idea', '.vscode', '.metals']);
 const SKIP_DIRS_PYTHON = new Set(['venv', 'env', '__pycache__', 'site-packages']); // "env" can be a Java package
-const isPython = (file: string) => file.endsWith('.py');
-const supported = (doc: vscode.TextDocument | undefined) => doc?.languageId === 'java' || (doc?.languageId === 'python' && isPython(doc.fileName));
+type Lang = 'java' | 'python' | 'cpp';
+const langOf = (file: string): Lang | null =>
+  /\.(cpp|cc|cxx|c\+\+|h|hpp|hh|hxx|h\+\+|inl|ipp|tpp)$/i.test(file) ? 'cpp' : file.endsWith('.py') ? 'python' : file.endsWith('.java') ? 'java' : null;
+const supported = (doc: vscode.TextDocument | undefined) =>
+  !!doc && (doc.languageId === 'java' || (doc.languageId === 'python' && langOf(doc.fileName) === 'python') || (['cpp', 'c'].includes(doc.languageId) && langOf(doc.fileName) === 'cpp'));
 let output: vscode.OutputChannel;
 let diagnostics: vscode.DiagnosticCollection;
 let lineDecoration: vscode.TextEditorDecorationType;
@@ -77,15 +80,15 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       const doc = editor?.document;
       if (!panel || followingStep || !doc || !supported(doc) || doc === boundDoc) return;
-      if (runnable(doc.getText(), isPython(doc.fileName))) bind(doc);
+      if (runnable(doc.getText(), langOf(doc.fileName))) bind(doc);
     }),
-    // Another interpreter set for JavaLens.
+    // Another interpreter or compiler set for JavaLens.
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (panel && boundDoc && e.affectsConfiguration('javalens.pythonPath')) bind(boundDoc);
+      if (panel && boundDoc && (e.affectsConfiguration('javalens.pythonPath') || e.affectsConfiguration('javalens.cppCompiler'))) bind(boundDoc);
     }),
     // New or deleted source files change the project.
     (() => {
-      const watcher = vscode.workspace.createFileSystemWatcher('**/*.{java,py}', false, true, false);
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*.{java,py,cpp,cc,cxx,h,hpp,hh,hxx,inl,ipp,tpp}', false, true, false);
       const changed = (uri: vscode.Uri) => {
         if (panel && rootOf(uri.fsPath)) {
           projectFiles = null;
@@ -111,7 +114,7 @@ async function visualize(context: vscode.ExtensionContext) {
   const editor = vscode.window.activeTextEditor;
   const doc = supported(editor?.document) ? editor!.document : boundDoc;
   if (!doc) {
-    vscode.window.showInformationMessage('Open a .java or .py file first, then run JavaLens: Visualize.');
+    vscode.window.showInformationMessage('Open a .java, .py or .cpp file first, then run JavaLens: Visualize.');
     return;
   }
 
@@ -187,7 +190,10 @@ function bind(doc: vscode.TextDocument) {
   boundDoc = doc;
   projectFiles = null;
   python = null;
-  if (isPython(doc.fileName)) {
+  const lang = langOf(doc.fileName);
+  if (lang === 'cpp') {
+    findCppProject(doc);
+  } else if (lang === 'python') {
     findPythonProject(doc);
     findPython(doc).then((found) => {
       if (boundDoc !== doc || !found) return;
@@ -204,10 +210,11 @@ function bind(doc: vscode.TextDocument) {
 
 const PYTHON_TEXT = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g; // strings and comments
 
-/** A file the panel can run: it has a main() method or JUnit @Test methods (picked next to Run). */
-function runnable(code: string, py: boolean): boolean {
+/** A file the panel can run: it has a main() or tests (picked next to Run). */
+function runnable(code: string, lang: Lang | null): boolean {
   // Python: something at the top level that does things (not just definitions and variables), or a test.
-  if (py) return /^(?:if\s+__name__|for\s|while\s|with\s|[A-Za-z_][\w.]*\s*\()|^\s*(?:async\s+)?def\s+test\w*\s*\(/m.test(code.replace(PYTHON_TEXT, '""'));
+  if (lang === 'python') return /^(?:if\s+__name__|for\s|while\s|with\s|[A-Za-z_][\w.]*\s*\()|^\s*(?:async\s+)?def\s+test\w*\s*\(/m.test(code.replace(PYTHON_TEXT, '""'));
+  if (lang === 'cpp') return /^[^\n/#]*\bmain\s*\([^;{]*\)\s*(?:\{|->|try\b)|^\s*(?:TEST|TEST_F|TEST_CASE|SCENARIO)\s*\(/m.test(code);
   return /\bvoid\s+main\s*\(/.test(code) || /@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\b/.test(code);
 }
 
@@ -309,6 +316,37 @@ function findPythonProject(doc: vscode.TextDocument) {
   jars = [];
 }
 
+/**
+ * A C++ program's project: the nearest folder above it with a build file, else its own folder (or the one
+ * above, for a file in src/ or tests/). It runs in its own folder, like the C++ extension's Run button does,
+ * or from src/ in the one above.
+ */
+function findCppProject(doc: vscode.TextDocument) {
+  const workspace = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath ?? null;
+  const own = path.dirname(doc.uri.fsPath);
+  const above = own !== workspace && /^(src|source|app|tests?)$/i.test(path.basename(own)) ? path.dirname(own) : own;
+  const hasBuildFile = (dir: string) => {
+    if (['Makefile', 'makefile', 'meson.build'].some((m) => fs.existsSync(path.join(dir, m)))) return true;
+    try { // a subfolder's CMakeLists.txt doesn't name a project
+      return /^\s*project\s*\(/im.test(fs.readFileSync(path.join(dir, 'CMakeLists.txt'), 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+  let root: string | null = null;
+  for (let dir = own; workspace && (dir === workspace || inside(dir, workspace)); dir = path.dirname(dir)) {
+    if (hasBuildFile(dir)) {
+      root = dir;
+      break;
+    }
+    if (path.dirname(dir) === dir) break; // the workspace is a whole drive
+  }
+  sourceRoot = root ?? above;
+  sourceRoots = [sourceRoot];
+  projectDir = above;
+  jars = [];
+}
+
 /** The interpreter to run with: the setting, the one picked in the Python extension, or the project's own .venv. */
 async function findPython(doc: vscode.TextDocument): Promise<string | null> {
   const set = vscode.workspace.getConfiguration('javalens').get<string>('pythonPath', '');
@@ -359,14 +397,14 @@ function rootOf(file: string): string | null {
 const rel = (file: string) => path.relative(rootOf(file) ?? sourceRoot!, file).split(path.sep).join('/');
 
 function inProject(file: string): boolean {
-  return !!sourceRoot && !!boundDoc && path.extname(file) === path.extname(boundDoc.fileName) && (file === boundDoc?.uri.fsPath || !!rootOf(file));
+  return !!sourceRoot && !!boundDoc && langOf(file) === langOf(boundDoc.fileName) && (file === boundDoc?.uri.fsPath || !!rootOf(file));
 }
 
 /** Every source file (in the program's language) under the source root (skipping build output), cached until files are added or removed. */
 function listProjectFiles(): string[] {
   if (projectFiles) return projectFiles;
   const found: string[] = [];
-  const py = !!boundDoc && isPython(boundDoc.fileName);
+  const lang = boundDoc && langOf(boundDoc.fileName);
   let dirs = 0;
   const walk = (dir: string) => {
     if (++dirs > MAX_DIRS) return;
@@ -381,13 +419,13 @@ function listProjectFiles(): string[] {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         // Without a package, files in subfolders can't belong to the program: don't look there.
-        if (recursive && !SKIP_DIRS.has(e.name) && !(py && SKIP_DIRS_PYTHON.has(e.name)) && !e.name.startsWith('.')) walk(full);
-      } else if (e.name.endsWith(py ? '.py' : '.java')) {
+        if (recursive && !SKIP_DIRS.has(e.name) && !(lang === 'python' && SKIP_DIRS_PYTHON.has(e.name)) && !e.name.startsWith('.') && !e.name.startsWith('cmake-build')) walk(full);
+      } else if (langOf(e.name) === (lang ?? 'java')) {
         found.push(full);
       }
     }
   };
-  const recursive = py || !!boundDoc && /^\s*package\s+[\w.]+\s*;/m.test(boundDoc.getText());
+  const recursive = lang === 'python' || lang === 'cpp' || !!boundDoc && /^\s*package\s+[\w.]+\s*;/m.test(boundDoc.getText());
   for (const root of sourceRoots) walk(root);
   projectFiles = found;
   return found;
@@ -419,7 +457,10 @@ function sendCode() {
     .map((f) => ({ path: rel(f), code: readSource(f) }))
     .filter((f): f is { path: string; code: string } => f.code !== null && !seen.has(f.path) && !!seen.add(f.path));
   // id tells the page which file this is, so it can keep each file's own step and view.
-  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath, files, classpath: jars, workDir: projectDir, root: isPython(main) ? sourceRoot : null, python });
+  const lang = langOf(main);
+  const root = lang === 'python' || lang === 'cpp' ? sourceRoot : null;
+  const cxx = lang === 'cpp' ? vscode.workspace.getConfiguration('javalens').get<string>('cppCompiler', '') || null : null;
+  post({ type: 'code', id: boundDoc.uri.toString(), code: boundDoc.getText(), mainPath, files, classpath: jars, workDir: projectDir, root, python, cxx });
 }
 
 function post(msg: unknown) {

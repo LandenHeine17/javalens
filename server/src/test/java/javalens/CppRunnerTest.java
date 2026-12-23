@@ -27,7 +27,7 @@ class CppRunnerTest {
     @BeforeAll
     static void needsACompilerAndADebugger() {
         // GitHub's build machines have both (see the workflows): there, a missing one is a failure, not a skip.
-        if (System.getenv("CI") == null) assumeTrue(CppRunner.compiler(null) != null && CppRunner.debugger() != null, "no C++ on this computer");
+        if (System.getenv("CI") == null) assumeTrue(CppRunner.compiler(null) != null && CppRunner.debugger(null) != null, "no C++ on this computer");
     }
 
     static String run(String code, String... more) throws Exception {
@@ -135,6 +135,11 @@ class CppRunnerTest {
                 "file.2.path", "util.cpp", "file.2.code", "int twice(int x) {\n    return x * 2;\n}\n",
                 "file.3.path", "other.cpp", "file.3.code", "int main() { return 1; }\n");
         assertHas(json, "\"stdout\":\"16 8\\n\"", "\"file\":\"shapes/square.cpp\"", "\"file\":\"util.cpp\"");
+        // the usual layout with include/ and src/; a broken file the program doesn't need is left out
+        assertHas(run("#include <iostream>\n#include \"demo/one.h\"\nint main() {\n    std::cout << one();\n}\n", "mainPath", "src/main.cpp", "fileCount", "3",
+                "file.0.path", "include/demo/one.h", "file.0.code", "int one();\n", "file.1.path", "src/one.cpp", "file.1.code", "#include <demo/one.h>\nint one() {\n    return 1;\n}\n",
+                "file.2.path", "src/broken.cpp", "file.2.code", "int broken( {\n"), "\"stdout\":\"1\"", "\"file\":\"src/one.cpp\"");
+        assertHas(run("#pragma once\nint one();\n", "mainPath", "one.h"), "This is a header.");
     }
 
     @Test
