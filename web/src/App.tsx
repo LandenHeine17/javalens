@@ -28,7 +28,7 @@ import type { ClassInfo, CodeClass, Diagnostic, EndReason, Project, RunResult, S
 
 const END_MESSAGES: Record<EndReason, string | null> = {
   finished: null,
-  timeout: 'Stopped after 3 seconds, so only the steps so far are shown. If the program should have finished by now, look for an infinite loop.',
+  timeout: 'Stopped at the time limit of a few seconds, so only the steps so far are shown. If the program should have finished by now, look for an infinite loop.',
   step_limit: 'Stopped after 10,000 steps. Showing the first steps only.',
   too_deep: 'Recursion went more than 150 calls deep. Is the base case missing?',
 };

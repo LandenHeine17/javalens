@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pytrace import MAX_DEPTH, MAX_FRAMES, MAX_ITEMS, MAX_OBJECTS, MAX_OUTPUT, MAX_STEPS, describe_database, plain, quote, shorten  # noqa: E402
 
 PTR = 8  # only 64-bit programs
+END_OF_BLOCK = re.compile(r'\}[\s)\]},;]*')
 LOG_SIZE = 24 << 20  # lens_log in lens_runtime.cpp
 # What reading an object goes wrong with when it isn't filled in yet, or has a layout this doesn't know.
 BROKEN = (struct.error, TypeError, IndexError, StopIteration, AttributeError, KeyError, ZeroDivisionError)
@@ -964,6 +965,8 @@ class Tracer:
                     continue  # setting up the call: its parameters aren't in place yet
                 if line == fn.first and fn.last > fn.first and not fn.constructor and pc != fn.lines[-1][0]:
                     continue  # the rest of "int main() {"
+                if line != fn.brace and END_OF_BLOCK.fullmatch(self.text(fn, line)):
+                    continue  # stopping takes time, above all on a Mac, and there's nothing to show there
                 if line == before and line != fn.brace:
                     continue  # another part of the same line: one stop is enough
                 before = line
@@ -1113,7 +1116,7 @@ class Tracer:
             return
         if line == call.line and pc != call.start and not re.search(r'\b(for|while|do)\b', self.text(fn, line)):
             return  # going round inside one statement, like cleaning up the parts of a list
-        if line != fn.brace and re.fullmatch(r'\}[\s)\]},;]*', self.text(fn, line)):
+        if line != fn.brace and END_OF_BLOCK.fullmatch(self.text(fn, line)):
             return  # the end of a block, where its objects are destroyed, or of a call with a lambda in it
         call.resume = call.before, call.line, call.start, call.visited
         call.visited = {pc}
@@ -1883,7 +1886,7 @@ class Tracer:
 
     def live_stack(self):
         """The stack's bytes, without what's left of variables whose block has ended."""
-        start = min(self.stack_pointer(), self.floor or self.stack_pointer())
+        start = min(self.stack_pointer(), self.floor or self.stack_pointer()) & ~7  # pointers are at multiples of 8
         data = self.d.read(start, min(max(self.stack_start - start, 0), 1 << 22))
         if data is None:
             return b''

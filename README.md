@@ -207,7 +207,7 @@ The tracer has these safety limits:
 
 | Limit | Value |
 | --- | --- |
-| Maximum run time | 3 seconds |
+| Maximum run time | 3 seconds (6 for C++ on a Mac, where the debugger is slower) |
 | Maximum steps | 10,000 (the time limit usually comes first, at roughly 4,000 steps) |
 | Maximum recursion depth | 150 calls |
 | Maximum output | 100k characters |
@@ -216,7 +216,7 @@ The server listens only on `127.0.0.1` because it runs whatever code it is given
 
 Python programs take a different path to the same recording: `PythonRunner.java` starts your Python with the script `server/src/main/resources/javalens/pytrace.py`, which runs the program under Python's own tracing hook and writes the trace in the same format. The time, step, depth and output limits are the same, and on Linux a program can use at most about 1 GB of memory.
 
-C++ programs are compiled by `CppRunner.java` and run under the debugger (gdb, or lldb on a Mac). The script `cpptrace.py` runs inside that debugger: it stops at every line of your own files, reads the variables from memory, and writes the same recording. A small part compiled into the program (`cpp/lens_runtime.cpp`) keeps track of `new` and `delete`, which is how leaks and dangling pointers are found. A debugger is slower than the other two, so expect 1,000 to 10,000 steps in the 3 seconds.
+C++ programs are compiled by `CppRunner.java` and run under the debugger (gdb, or lldb on a Mac). The script `cpptrace.py` runs inside that debugger: it stops at every line of your own files, reads the variables from memory, and writes the same recording. A small part compiled into the program (`cpp/lens_runtime.cpp`) keeps track of `new` and `delete`, which is how leaks and dangling pointers are found. A debugger is slower than the other two, so expect 1,000 to 10,000 steps in the 3 seconds, and only a few hundred to a few thousand on a Mac.
 
 `POST /count` runs the program without snapshots and returns only the number of lines executed (for C++, from the compiler's own coverage counters). The Growth chart uses it.
 

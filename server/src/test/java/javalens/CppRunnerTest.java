@@ -145,7 +145,7 @@ class CppRunnerTest {
     @Test
     void pointersIntoRowsAndEndedCalls() throws Exception {
         String dogs = run("#include <vector>\nstruct Dog {\n    int age;\n    int years() const {\n        return age;\n    }\n};\nint* bad() {\n    int local = 5;\n    int* p = &local;\n    return p;\n}\nint main() {\n"
-                + "    std::vector<Dog> v{{1}, {2}};\n    int sum = 0;\n    for (auto it = v.begin(); it != v.end(); ++it) {\n        sum += it->years();\n    }\n    int* p = bad();\n    return sum;\n}\n");
+                + "    std::vector<Dog> v{{1}, {2}};\n    int sum = 0;\n    for (auto it = v.begin(); it != v.end(); ++it) {\n        sum += it->years();\n    }\n    auto end = v.end();\n    int* p = bad();\n    return sum;\n}\n");
         assertHas(dogs, "\"the end of v\"", "dangling (its call has ended)", "\"name\":\"this\",\"type\":\"Dog*\",\"v\":{\"k\":\"r\"");
         assertFalse(dogs.contains("Dog[]") || dogs.contains("leaked") || dogs.contains("to ["), dogs);
         String shared = run("#include <memory>\nint main() {\n    auto a = std::make_shared<int>(5);\n    std::weak_ptr<int> w = a;\n    a.reset();\n    return 0;\n}\n");

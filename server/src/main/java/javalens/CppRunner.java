@@ -35,9 +35,9 @@ public final class CppRunner {
 
     private static final String OS = System.getProperty("os.name").toLowerCase(Locale.ROOT);
     private static final boolean WINDOWS = OS.contains("win"), MAC = OS.contains("mac");
-    private static final int TRACE_SECONDS = 3, COUNT_SECONDS = 4;
+    private static final int TRACE_SECONDS = MAC ? 6 : 3, COUNT_SECONDS = 4; // each stop in a Mac's debugger takes much longer
     /** The script stops itself; this is for a debugger that hangs. */
-    private static final long KILL_AFTER_MS = 12_000;
+    private static final long KILL_AFTER_MS = MAC ? 16_000 : 12_000;
     private static final long COMPILE_LIMIT_MS = 60_000;
 
     static final String HOW_TO_INSTALL = MAC ? "Run this in Terminal: xcode-select --install"
